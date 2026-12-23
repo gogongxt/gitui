@@ -217,15 +217,24 @@ impl ConfirmPopup {
 					strings::confirm_title_delete_tag_remote(),
 					strings::confirm_msg_delete_tag_remote(remote),
 				),
-				Action::ForcePush(branch, _) => (
-					strings::confirm_title_force_push(
-						&self.key_config,
-					),
-					strings::confirm_msg_force_push(
-						&self.key_config,
-						branch,
-					),
-				),
+				Action::ForcePush(branch_name, force) => {
+					if *force {
+						(
+							strings::confirm_title_force_push(
+								&self.key_config,
+							),
+							strings::confirm_msg_force_push(
+								&self.key_config,
+								branch_name,
+							),
+						)
+					} else {
+						(
+							strings::confirm_title_push(),
+							strings::confirm_msg_push(branch_name),
+						)
+					}
+				}
 				Action::PullMerge { incoming, rebase } => (
 					strings::confirm_title_merge(
 						&self.key_config,
@@ -252,6 +261,10 @@ impl ConfirmPopup {
 				Action::UndoCommit => (
 					strings::confirm_title_undo_commit(),
 					strings::confirm_msg_undo_commit(),
+				),
+				Action::PushTags => (
+					strings::confirm_title_push_tags(),
+					strings::confirm_msg_push_tags(),
 				),
 			};
 		}
