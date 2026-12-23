@@ -16,9 +16,9 @@ use asyncgit::{
 };
 use crossterm::event::Event;
 use ratatui::{
-	layout::{Alignment, Rect},
+	layout::Rect,
 	text::{Line, Span},
-	widgets::{Block, Borders, Clear, Paragraph},
+	widgets::{Block, Borders, Clear},
 	Frame,
 };
 
@@ -164,19 +164,15 @@ impl DrawableComponent for ResetPopup {
 			let width = area.width;
 
 			f.render_widget(Clear, area);
-			f.render_widget(
-				Paragraph::new(self.get_text(width))
-					.block(
-						Block::default()
-							.borders(Borders::ALL)
-							.title(Span::styled(
-								"Reset",
-								self.theme.title(true),
-							))
-							.border_style(self.theme.block(true)),
-					)
-					.alignment(Alignment::Left),
+			let block = Block::default()
+				.borders(Borders::ALL)
+				.title(Span::styled("Reset", self.theme.title(true)))
+				.border_style(self.theme.block(true));
+			ui::render_block_text(
+				f.buffer_mut(),
 				area,
+				block,
+				&self.get_text(width),
 			);
 		}
 
@@ -233,9 +229,13 @@ impl Component for ResetPopup {
 				} else if key_match(
 					key,
 					self.key_config.keys.move_down,
+				) || key_match(
+					key,
+					self.key_config.keys.popup_down,
 				) {
 					self.change_kind(true);
 				} else if key_match(key, self.key_config.keys.move_up)
+					|| key_match(key, self.key_config.keys.popup_up)
 				{
 					self.change_kind(false);
 				} else if key_match(key, self.key_config.keys.enter) {

@@ -14,10 +14,10 @@ use anyhow::Result;
 use asyncgit::sync::ShowUntrackedFilesConfig;
 use crossterm::event::Event;
 use ratatui::{
-	layout::{Alignment, Rect},
+	layout::Rect,
 	style::{Modifier, Style},
 	text::{Line, Span},
-	widgets::{Block, Borders, Clear, Paragraph},
+	widgets::{Block, Borders, Clear},
 	Frame,
 };
 
@@ -264,19 +264,18 @@ impl DrawableComponent for OptionsPopup {
 			let width = area.width;
 
 			f.render_widget(Clear, area);
-			f.render_widget(
-				Paragraph::new(self.get_text(width))
-					.block(
-						Block::default()
-							.borders(Borders::ALL)
-							.title(Span::styled(
-								"Options",
-								self.theme.title(true),
-							))
-							.border_style(self.theme.block(true)),
-					)
-					.alignment(Alignment::Left),
+			let block = Block::default()
+				.borders(Borders::ALL)
+				.title(Span::styled(
+					"Options",
+					self.theme.title(true),
+				))
+				.border_style(self.theme.block(true));
+			ui::render_block_text(
+				f.buffer_mut(),
 				area,
+				block,
+				&self.get_text(width),
 			);
 		}
 
@@ -323,11 +322,15 @@ impl Component for OptionsPopup {
 				if key_match(key, self.key_config.keys.exit_popup) {
 					self.hide();
 				} else if key_match(key, self.key_config.keys.move_up)
+					|| key_match(key, self.key_config.keys.popup_up)
 				{
 					self.move_selection(true);
 				} else if key_match(
 					key,
 					self.key_config.keys.move_down,
+				) || key_match(
+					key,
+					self.key_config.keys.popup_down,
 				) {
 					self.move_selection(false);
 				} else if key_match(
