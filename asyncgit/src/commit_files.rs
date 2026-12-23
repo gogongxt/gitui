@@ -4,13 +4,15 @@ use crate::{
 	AsyncGitNotification, StatusItem,
 };
 use crossbeam_channel::Sender;
-use std::sync::{
-	atomic::{AtomicUsize, Ordering},
-	Arc, Mutex,
-};
+use std::sync::{Arc, Mutex};
 
 type ResultType = Vec<StatusItem>;
-struct Request<R, A>(R, A);
+
+#[derive(Default)]
+struct State {
+	current: Option<(CommitFilesParams, ResultType)>,
+	requested: Option<CommitFilesParams>,
+}
 
 ///
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -45,15 +47,12 @@ impl From<OldNew<CommitId>> for CommitFilesParams {
 	}
 }
 
-///
+/// Fetch the newest selection without queuing work for every keystroke.
 pub struct AsyncCommitFiles {
-	current:
-		Arc<Mutex<Option<Request<CommitFilesParams, ResultType>>>>,
+	state: Arc<Mutex<State>>,
 	sender: Sender<AsyncGitNotification>,
-	pending: Arc<AtomicUsize>,
 	repo: RepoPath,
 }
-
 impl AsyncCommitFiles {
 	///
 	pub fn new(
@@ -62,85 +61,68 @@ impl AsyncCommitFiles {
 	) -> Self {
 		Self {
 			repo,
-			current: Arc::new(Mutex::new(None)),
+			state: Arc::default(),
 			sender: sender.clone(),
-			pending: Arc::new(AtomicUsize::new(0)),
 		}
 	}
-
 	///
 	pub fn current(
 		&self,
 	) -> Result<Option<(CommitFilesParams, ResultType)>> {
-		let c = self.current.lock()?;
-
-		c.as_ref()
-			.map_or(Ok(None), |c| Ok(Some((c.0, c.1.clone()))))
+		Ok(self.state.lock()?.current.clone())
 	}
-
 	///
 	pub fn is_pending(&self) -> bool {
-		self.pending.load(Ordering::Relaxed) > 0
+		self.state
+			.lock()
+			.is_ok_and(|state| state.requested.is_some())
 	}
-
 	///
 	pub fn fetch(&self, params: CommitFilesParams) -> Result<()> {
-		if self.is_pending() {
+		let mut state = self.state.lock()?;
+		if state.requested.is_some() {
+			state.requested = Some(params);
 			return Ok(());
 		}
-
-		log::trace!("request: {params:?}");
-
-		{
-			let current = self.current.lock()?;
-			if let Some(c) = &*current {
-				if c.0 == params {
-					return Ok(());
-				}
-			}
+		if state.current.as_ref().is_some_and(|c| c.0 == params) {
+			return Ok(());
 		}
-
-		let arc_current = Arc::clone(&self.current);
+		state.requested = Some(params);
+		drop(state);
+		let state = self.state.clone();
 		let sender = self.sender.clone();
-		let arc_pending = Arc::clone(&self.pending);
 		let repo = self.repo.clone();
-
-		self.pending.fetch_add(1, Ordering::Relaxed);
-
 		rayon_core::spawn(move || {
-			Self::fetch_helper(&repo, params, &arc_current)
-				.expect("failed to fetch");
-
-			arc_pending.fetch_sub(1, Ordering::Relaxed);
-
-			sender
-				.send(AsyncGitNotification::CommitFiles)
-				.expect("error sending");
+			let mut params = params;
+			loop {
+				let result = sync::get_commit_files(
+					&repo,
+					params.id,
+					params.other,
+				);
+				let Ok(mut state) = state.lock() else { return };
+				if let Some(newer) =
+					state.requested.filter(|p| *p != params)
+				{
+					params = newer;
+					continue;
+				}
+				state.requested = None;
+				match result {
+					Ok(items) => {
+						state.current = Some((params, items));
+					}
+					Err(e) => {
+						log::error!(
+							"failed to load commit files: {e}"
+						);
+						return;
+					}
+				}
+				break;
+			}
+			let _ = sender.send(AsyncGitNotification::CommitFiles);
 		});
-
-		Ok(())
-	}
-
-	fn fetch_helper(
-		repo_path: &RepoPath,
-		params: CommitFilesParams,
-		arc_current: &Arc<
-			Mutex<Option<Request<CommitFilesParams, ResultType>>>,
-		>,
-	) -> Result<()> {
-		let res = sync::get_commit_files(
-			repo_path,
-			params.id,
-			params.other,
-		)?;
-
-		log::trace!("get_commit_files: {:?} ({})", params, res.len());
-
-		{
-			let mut current = arc_current.lock()?;
-			*current = Some(Request(params, res));
-		}
-
 		Ok(())
 	}
 }
