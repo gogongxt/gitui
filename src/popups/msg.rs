@@ -12,9 +12,9 @@ use anyhow::Result;
 use crossterm::event::Event;
 use ratatui::text::Line;
 use ratatui::{
-	layout::{Alignment, Rect},
+	layout::Rect,
 	text::Span,
-	widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
+	widgets::{Block, BorderType, Borders, Clear},
 	Frame,
 };
 use ui::style::SharedTheme;
@@ -22,6 +22,9 @@ use ui::style::SharedTheme;
 pub struct MsgPopup {
 	title: String,
 	msg: String,
+	/// Optional green label rendered as the first line of the body,
+	/// above `msg`. Used by copy-success popups ("Copied Text:").
+	label: Option<String>,
 	visible: bool,
 	theme: SharedTheme,
 	key_config: SharedKeyConfig,
@@ -40,10 +43,13 @@ impl DrawableComponent for MsgPopup {
 
 		let max_width = f.area().width.max(MINIMUM_WIDTH);
 
-		// determine the maximum width of text block
+		// determine the maximum width of text block, accounting for
+		// the optional label line.
+		let label = self.label.as_deref().unwrap_or("");
 		let width = self
 			.msg
 			.lines()
+			.chain(std::iter::once(label))
 			.map(str::len)
 			.max()
 			.unwrap_or(0)
@@ -63,7 +69,8 @@ impl DrawableComponent for MsgPopup {
 
 		let msg_lines: Vec<String> =
 			wrapped_msg.lines().map(String::from).collect();
-		let line_num = msg_lines.len();
+		let line_num =
+			msg_lines.len() + usize::from(self.label.is_some());
 
 		let height = POPUP_HEIGHT
 			.saturating_sub(BORDER_WIDTH)
@@ -72,33 +79,54 @@ impl DrawableComponent for MsgPopup {
 		let top =
 			self.scroll.update_no_selection(line_num, height.into());
 
-		let scrolled_lines = msg_lines
-			.iter()
-			.skip(top)
-			.take(height.into())
-			.map(|line| {
-				Line::from(vec![Span::styled(
-					line.clone(),
-					self.theme.text(true, false),
-				)])
-			})
-			.collect::<Vec<Line>>();
+		let mut scrolled_lines: Vec<Line<'_>> = Vec::new();
 
-		f.render_widget(Clear, area);
-		f.render_widget(
-			Paragraph::new(scrolled_lines)
-				.block(
-					Block::default()
-						.title(Span::styled(
-							self.title.as_str(),
-							self.theme.text_danger(),
-						))
-						.borders(Borders::ALL)
-						.border_type(BorderType::Thick),
-				)
-				.alignment(Alignment::Left)
-				.wrap(Wrap { trim: true }),
+		// The label (if any) is the first line; render it green.
+		let has_label = self.label.is_some();
+		if top == 0 && has_label {
+			scrolled_lines.push(Line::from(vec![Span::styled(
+				self.label.clone().unwrap_or_default(),
+				self.theme.commit_author(false),
+			)]));
+		}
+
+		let body_skip = top.saturating_sub(usize::from(has_label));
+		let remaining = (usize::from(height))
+			.saturating_sub(scrolled_lines.len());
+		scrolled_lines.extend(
+			msg_lines.iter().skip(body_skip).take(remaining).map(
+				|line| {
+					Line::from(vec![Span::styled(
+						line.clone(),
+						self.theme.text(true, false),
+					)])
+				},
+			),
+		);
+
+		// Clear a 1-cell margin around the popup so that a wide
+		// (CJK/emoji) grapheme sitting just outside the popup area
+		// cannot visually overflow into the popup's border cells.
+		let clear_area = Rect::new(
+			area.x.saturating_sub(1),
+			area.y.saturating_sub(1),
+			area.width.saturating_add(2),
+			area.height.saturating_add(2),
+		);
+		f.render_widget(Clear, clear_area);
+
+		let block = Block::default()
+			.title(Span::styled(
+				self.title.as_str(),
+				self.theme.text_danger(),
+			))
+			.borders(Borders::ALL)
+			.border_type(BorderType::Thick);
+		ui::render_block_text(
+			f.buffer_mut(),
 			area,
+			block,
+			&scrolled_lines,
 		);
 
 		self.scroll.draw(f, area, &self.theme);
@@ -137,12 +165,12 @@ impl Component for MsgPopup {
 			if let Event::Key(e) = ev {
 				if key_match(e, self.key_config.keys.exit_popup) {
 					self.hide();
-				} else if key_match(
-					e,
-					self.key_config.keys.popup_down,
-				) {
+				} else if key_match(e, self.key_config.keys.move_down)
+					|| key_match(e, self.key_config.keys.popup_down)
+				{
 					self.scroll.move_top(ScrollType::Down);
-				} else if key_match(e, self.key_config.keys.popup_up)
+				} else if key_match(e, self.key_config.keys.move_up)
+					|| key_match(e, self.key_config.keys.popup_up)
 				{
 					self.scroll.move_top(ScrollType::Up);
 				}
@@ -173,6 +201,7 @@ impl MsgPopup {
 		Self {
 			title: String::new(),
 			msg: String::new(),
+			label: None,
 			visible: false,
 			theme: env.theme.clone(),
 			key_config: env.key_config.clone(),
@@ -187,6 +216,7 @@ impl MsgPopup {
 	) -> Result<()> {
 		self.title = title;
 		self.msg = msg.to_string();
+		self.label = None;
 		self.scroll.reset();
 		self.show()
 	}
@@ -205,5 +235,86 @@ impl MsgPopup {
 			msg,
 			strings::msg_title_info(&self.key_config),
 		)
+	}
+
+	/// Show an info popup with a green label line above the body.
+	/// A `:` is appended to the label. Used for copy-success popups
+	/// so the "Copied Text:" label stands out from the content.
+	pub fn show_info_labeled(
+		&mut self,
+		label: &str,
+		msg: &str,
+	) -> Result<()> {
+		self.title = strings::msg_title_info(&self.key_config);
+		self.msg = msg.to_string();
+		self.label = Some(format!("{label}:"));
+		self.scroll.reset();
+		self.show()
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::app::Environment;
+	use ratatui::{backend::TestBackend, Terminal};
+
+	/// Reproduces the wide-char border overflow on `MsgPopup`: when the
+	/// buffer behind the popup is filled with CJK chars (e.g. a fullscreen
+	/// diff background), a wide grapheme sitting just outside the popup
+	/// visually overflows into the popup's left border cell. The fix clears
+	/// a 1-cell margin around the popup, so the border is preserved.
+	#[test]
+	fn msg_popup_left_border_survives_adjacent_wide_char() {
+		let env = Environment::test_env();
+		let mut popup = MsgPopup::new(&env);
+		// CJK info message — exercises wide-char rendering inside the popup.
+		popup
+			.show_info("复制完成：测试中文路径/文件.txt")
+			.expect("show_info");
+
+		// Terminal size chosen so the popup lands at a known position:
+		// POPUP_HEIGHT=25, MINIMUM_WIDTH=60, message line is short so
+		// width=60. centered_rect_absolute => x=(100-60)/2=20,
+		// y=(30-25)/2=2, size 60x25.
+		let backend = TestBackend::new(100, 30);
+		let mut terminal =
+			Terminal::new(backend).expect("create terminal");
+
+		terminal
+			.draw(|f| {
+				// Fill the frame buffer with CJK chars to simulate a
+				// fullscreen diff background behind the popup.
+				for y in 0..f.area().height {
+					for x in 0..f.area().width {
+						f.buffer_mut()[(x, y)].set_symbol("中");
+					}
+				}
+				popup.draw(f, f.area()).expect("draw failed");
+			})
+			.expect("terminal draw");
+
+		let buf = terminal.backend().buffer();
+		// Popup area is x=20..80, y=2..27. Check the left border at the
+		// popup's vertical middle (y=14): it must be the thick vertical
+		// border glyph, not a CJK char that overflowed from x=19.
+		assert_eq!(
+			buf[(20, 14)].symbol(),
+			"┃",
+			"left border must not be stomped by adjacent CJK"
+		);
+		// The cell just outside the popup (x=19) must be cleared so the
+		// CJK char there cannot visually extend into the border.
+		assert_eq!(
+			buf[(19, 14)].symbol(),
+			" ",
+			"cell adjacent to popup must be cleared"
+		);
+		// Right border must also survive.
+		assert_eq!(
+			buf[(79, 14)].symbol(),
+			"┃",
+			"right border must not be stomped by CJK content"
+		);
 	}
 }
