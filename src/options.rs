@@ -1,4 +1,4 @@
-use crate::components::DiffMode;
+use crate::{args::get_app_config_path, components::DiffMode};
 use anyhow::Result;
 use asyncgit::sync::{
 	diff::DiffOptions, repo_dir, RepoPathRef,
@@ -17,6 +17,15 @@ use std::{
 	rc::Rc,
 };
 
+/// Global config options loaded from ~/.config/gitui/config.ron
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[allow(clippy::struct_field_names)]
+struct GlobalOptions {
+	pub status_left_ratio: Option<u16>,
+	pub log_left_ratio: Option<u16>,
+	pub detail_left_ratio: Option<u16>,
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct OptionsData {
 	pub tab: usize,
@@ -33,6 +42,7 @@ const COMMIT_MSG_HISTORY_LENGTH: usize = 20;
 pub struct Options {
 	repo: RepoPathRef,
 	data: OptionsData,
+	global: GlobalOptions,
 }
 
 #[cfg(test)]
@@ -42,6 +52,7 @@ impl Options {
 		Self {
 			repo: RefCell::new(RepoPath::Path(Default::default())),
 			data: Default::default(),
+			global: GlobalOptions::default(),
 		}
 	}
 }
@@ -52,6 +63,11 @@ impl Options {
 	pub fn new(repo: RepoPathRef) -> SharedOptions {
 		Rc::new(RefCell::new(Self {
 			data: Self::read(&repo).unwrap_or_default(),
+			global: if cfg!(test) {
+				GlobalOptions::default()
+			} else {
+				Self::read_global().unwrap_or_default()
+			},
 			repo,
 		}))
 	}
@@ -113,6 +129,19 @@ impl Options {
 	pub const fn diff_mode(&self) -> DiffMode {
 		self.data.diff_mode
 	}
+	pub fn status_left_ratio(&self) -> u16 {
+		self.global
+			.status_left_ratio
+			.map_or(50, |r| r.clamp(10, 90))
+	}
+	pub fn log_left_ratio(&self) -> u16 {
+		self.global.log_left_ratio.map_or(60, |r| r.clamp(10, 90))
+	}
+	pub fn detail_left_ratio(&self) -> u16 {
+		self.global
+			.detail_left_ratio
+			.map_or(50, |r| r.clamp(10, 90))
+	}
 
 	pub fn set_diff_mode(&mut self, mode: DiffMode) {
 		self.data.diff_mode = mode;
@@ -162,6 +191,11 @@ impl Options {
 		let mut buffer = Vec::new();
 		f.read_to_end(&mut buffer)?;
 		Ok(from_bytes(&buffer)?)
+	}
+
+	fn read_global() -> Result<GlobalOptions> {
+		let path = get_app_config_path()?.join("config.ron");
+		Ok(from_bytes(&std::fs::read(path)?)?)
 	}
 
 	fn save_failable(&self) -> Result<()> {
