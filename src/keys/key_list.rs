@@ -234,11 +234,35 @@ impl Default for KeysList {
 }
 
 impl KeysList {
+	pub fn log_match_keys(&self) -> (GituiKeyEvent, GituiKeyEvent) {
+		let binding = |key, fallback| {
+			if key == self.move_up || key == self.move_down {
+				GituiKeyEvent::new(
+					KeyCode::Char(fallback),
+					KeyModifiers::CONTROL,
+				)
+			} else {
+				key
+			}
+		};
+		(binding(self.popup_up, 'p'), binding(self.popup_down, 'n'))
+	}
+
 	pub fn init(file: PathBuf) -> Self {
 		let mut keys_list = Self::default();
 		if let Ok(f) = File::open(file) {
-			match ron::de::from_reader(f) {
-				Ok(patch) => keys_list.apply(patch),
+			match ron::de::from_reader::<_, KeysListPatch>(f) {
+				Ok(patch) => {
+					// Older Vim presets reserve g for Home and predate the graph.
+					if patch.log_toggle_graph.is_none()
+						&& patch.home
+							== Some(keys_list.log_toggle_graph)
+					{
+						keys_list.log_toggle_graph.modifiers =
+							KeyModifiers::ALT;
+					}
+					keys_list.apply(patch);
+				}
 				Err(e) => {
 					log::error!("KeysList parse error: {e}");
 				}
@@ -263,6 +287,21 @@ mod tests {
 		let patch = ron::de::from_reader(f)
 			.expect("vim style config format incorrect");
 		keys_list.apply(patch);
+	}
+
+	#[test]
+	fn legacy_vim_home_does_not_hide_graph_toggle() {
+		let mut file = NamedTempFile::new().expect("create keymap");
+		writeln!(
+			file,
+			r#"(home: Some((code: Char('g'), modifiers: "")))"#
+		)
+		.expect("write keymap");
+		let keys = KeysList::init(file.path().to_path_buf());
+		assert_eq!(
+			keys.log_toggle_graph,
+			GituiKeyEvent::new(KeyCode::Char('g'), KeyModifiers::ALT)
+		);
 	}
 
 	#[test]

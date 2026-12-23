@@ -25,6 +25,7 @@ use ratatui::{
 	Frame,
 };
 
+#[derive(Copy, Clone, PartialEq, Eq)]
 enum Selection {
 	EnterText,
 	FuzzyOption,
@@ -33,6 +34,7 @@ enum Selection {
 	MessageBodySearch,
 	FilenameSearch,
 	AuthorsSearch,
+	CommitHashSearch,
 }
 
 enum PopupMode {
@@ -69,8 +71,13 @@ impl LogSearchPopupPopup {
 			mode: PopupMode::Search,
 			key_config: env.key_config.clone(),
 			options: (
-				SearchFields::default(),
-				SearchOptions::default(),
+				// Enable search fields by default (FILENAMES off for performance)
+				SearchFields::MESSAGE_SUMMARY
+					| SearchFields::MESSAGE_BODY
+					| SearchFields::AUTHORS
+					| SearchFields::COMMIT_HASHES,
+				// Disable fuzzy search by default (use exact match)
+				SearchOptions::empty(),
 			),
 			theme: env.theme.clone(),
 			find_text,
@@ -165,106 +172,53 @@ impl LogSearchPopupPopup {
 	}
 
 	fn get_text_options(&self) -> Vec<Line<'_>> {
-		let x_summary =
-			if self.options.0.contains(SearchFields::MESSAGE_SUMMARY)
-			{
-				"X"
-			} else {
-				" "
-			};
-
-		let x_body =
-			if self.options.0.contains(SearchFields::MESSAGE_BODY) {
-				"X"
-			} else {
-				" "
-			};
-
-		let x_files =
-			if self.options.0.contains(SearchFields::FILENAMES) {
-				"X"
-			} else {
-				" "
-			};
-
-		let x_authors =
-			if self.options.0.contains(SearchFields::AUTHORS) {
-				"X"
-			} else {
-				" "
-			};
-
-		let x_opt_fuzzy =
-			if self.options.1.contains(SearchOptions::FUZZY_SEARCH) {
-				"X"
-			} else {
-				" "
-			};
-
-		let x_opt_casesensitive =
-			if self.options.1.contains(SearchOptions::CASE_SENSITIVE)
-			{
-				"X"
-			} else {
-				" "
-			};
-
-		vec![
-			Line::from(vec![Span::styled(
-				format!("[{x_opt_fuzzy}] fuzzy search"),
-				self.theme.text(
-					matches!(self.selection, Selection::FuzzyOption),
-					false,
-				),
-			)]),
-			Line::from(vec![Span::styled(
-				format!("[{x_opt_casesensitive}] case sensitive"),
-				self.theme.text(
-					matches!(self.selection, Selection::CaseOption),
-					false,
-				),
-			)]),
-			Line::from(vec![Span::styled(
-				format!("[{x_summary}] summary"),
-				self.theme.text(
-					matches!(
-						self.selection,
-						Selection::SummarySearch
-					),
-					false,
-				),
-			)]),
-			Line::from(vec![Span::styled(
-				format!("[{x_body}] message body"),
-				self.theme.text(
-					matches!(
-						self.selection,
-						Selection::MessageBodySearch
-					),
-					false,
-				),
-			)]),
-			Line::from(vec![Span::styled(
-				format!("[{x_files}] committed files"),
-				self.theme.text(
-					matches!(
-						self.selection,
-						Selection::FilenameSearch
-					),
-					false,
-				),
-			)]),
-			Line::from(vec![Span::styled(
-				format!("[{x_authors}] authors"),
-				self.theme.text(
-					matches!(
-						self.selection,
-						Selection::AuthorsSearch
-					),
-					false,
-				),
-			)]),
+		let (fields, options) = self.options;
+		[
+			(
+				Selection::FuzzyOption,
+				"fuzzy search",
+				options.contains(SearchOptions::FUZZY_SEARCH),
+			),
+			(
+				Selection::CaseOption,
+				"case sensitive",
+				options.contains(SearchOptions::CASE_SENSITIVE),
+			),
+			(
+				Selection::SummarySearch,
+				"summary",
+				fields.contains(SearchFields::MESSAGE_SUMMARY),
+			),
+			(
+				Selection::MessageBodySearch,
+				"message body",
+				fields.contains(SearchFields::MESSAGE_BODY),
+			),
+			(
+				Selection::FilenameSearch,
+				"committed files",
+				fields.contains(SearchFields::FILENAMES),
+			),
+			(
+				Selection::AuthorsSearch,
+				"authors",
+				fields.contains(SearchFields::AUTHORS),
+			),
+			(
+				Selection::CommitHashSearch,
+				"commit hash",
+				fields.contains(SearchFields::COMMIT_HASHES),
+			),
 		]
+		.into_iter()
+		.map(|(option, label, enabled)| {
+			let mark = if enabled { 'X' } else { ' ' };
+			Line::styled(
+				format!("[{mark}] {label}"),
+				self.theme.text(self.selection == option, false),
+			)
+		})
+		.collect()
 	}
 
 	const fn option_selected(&self) -> bool {
@@ -309,44 +263,35 @@ impl LogSearchPopupPopup {
 				if self.options.0.is_empty() {
 					self.options
 						.0
+						.set(SearchFields::COMMIT_HASHES, true);
+				}
+			}
+			Selection::CommitHashSearch => {
+				self.options.0.toggle(SearchFields::COMMIT_HASHES);
+
+				if self.options.0.is_empty() {
+					self.options
+						.0
 						.set(SearchFields::MESSAGE_SUMMARY, true);
 				}
 			}
 		}
 	}
 
-	const fn move_selection(&mut self, arg: bool) {
-		if arg {
-			//up
-			self.selection = match self.selection {
-				Selection::EnterText => Selection::AuthorsSearch,
-				Selection::FuzzyOption => Selection::EnterText,
-				Selection::CaseOption => Selection::FuzzyOption,
-				Selection::SummarySearch => Selection::CaseOption,
-				Selection::MessageBodySearch => {
-					Selection::SummarySearch
-				}
-				Selection::FilenameSearch => {
-					Selection::MessageBodySearch
-				}
-				Selection::AuthorsSearch => Selection::FilenameSearch,
-			};
-		} else {
-			self.selection = match self.selection {
-				Selection::EnterText => Selection::FuzzyOption,
-				Selection::FuzzyOption => Selection::CaseOption,
-				Selection::CaseOption => Selection::SummarySearch,
-				Selection::SummarySearch => {
-					Selection::MessageBodySearch
-				}
-				Selection::MessageBodySearch => {
-					Selection::FilenameSearch
-				}
-				Selection::FilenameSearch => Selection::AuthorsSearch,
-				Selection::AuthorsSearch => Selection::EnterText,
-			};
-		}
-
+	const fn move_selection(&mut self, up: bool) {
+		const ITEMS: [Selection; 8] = [
+			Selection::EnterText,
+			Selection::FuzzyOption,
+			Selection::CaseOption,
+			Selection::SummarySearch,
+			Selection::MessageBodySearch,
+			Selection::FilenameSearch,
+			Selection::AuthorsSearch,
+			Selection::CommitHashSearch,
+		];
+		let step = if up { ITEMS.len() - 1 } else { 1 };
+		self.selection =
+			ITEMS[(self.selection as usize + step) % ITEMS.len()];
 		self.find_text
 			.enabled(matches!(self.selection, Selection::EnterText));
 	}
@@ -356,7 +301,7 @@ impl LogSearchPopupPopup {
 		f: &mut Frame,
 		area: Rect,
 	) -> Result<()> {
-		const SIZE: (u16, u16) = (60, 10);
+		const SIZE: (u16, u16) = (60, 11);
 		let area = ui::centered_rect_absolute(SIZE.0, SIZE.1, area);
 
 		f.render_widget(Clear, area);

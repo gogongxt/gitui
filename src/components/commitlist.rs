@@ -54,7 +54,7 @@ pub struct CommitList {
 	repo: RepoPathRef,
 	title: Box<str>,
 	selection: usize,
-	highlighted_selection: Option<usize>,
+	match_positions: Vec<usize>,
 	items: ItemBatch,
 	highlights: Option<Rc<IndexSet<CommitId>>>,
 	commits: IndexSet<CommitId>,
@@ -68,6 +68,10 @@ pub struct CommitList {
 	remote_branches: BTreeMap<CommitId, Vec<BranchInfo>>,
 	current_size: Cell<Option<(u16, u16)>>,
 	scroll_top: Cell<usize>,
+	/// When set, the next draw centers the selection in the viewport
+	/// instead of just scrolling it into view. Used by highlight jumps
+	/// (ctrl+n/p) so the target commit lands mid-screen.
+	center_next_scroll: Cell<bool>,
 	theme: SharedTheme,
 	queue: Queue,
 	key_config: SharedKeyConfig,
@@ -83,7 +87,7 @@ impl CommitList {
 			items: ItemBatch::default(),
 			marked: Vec::with_capacity(2),
 			selection: 0,
-			highlighted_selection: None,
+			match_positions: Vec::new(),
 			commits: IndexSet::new(),
 			highlights: None,
 			scroll_state: (Instant::now(), 0_f32),
@@ -92,6 +96,7 @@ impl CommitList {
 			remote_branches: BTreeMap::default(),
 			current_size: Cell::new(None),
 			scroll_top: Cell::new(0),
+			center_next_scroll: Cell::new(false),
 			theme: env.theme.clone(),
 			queue: env.queue.clone(),
 			key_config: env.key_config.clone(),
@@ -132,6 +137,7 @@ impl CommitList {
 	pub fn clear(&mut self) {
 		self.items.clear();
 		self.commits.clear();
+		self.match_positions.clear();
 	}
 
 	///
@@ -269,6 +275,7 @@ impl CommitList {
 		if commits != self.commits {
 			self.items.clear();
 			self.commits = commits;
+			self.index_matches(0);
 			self.fetch_commits(false);
 		}
 	}
@@ -276,7 +283,11 @@ impl CommitList {
 	///
 	pub fn refresh_extend_data(&mut self, commits: Vec<CommitId>) {
 		let new_commits = !commits.is_empty();
+		let start = self.commits.len();
 		self.commits.extend(commits);
+		if new_commits {
+			self.index_matches(start);
+		}
 
 		let selection = self.selection();
 		let selection_max = self.selection_max();
@@ -301,8 +312,14 @@ impl CommitList {
 			highlighting
 		};
 
-		self.select_next_highlight();
-		self.set_highlighted_selection_index();
+		self.index_matches(0);
+		if let Some(&closest) =
+			self.match_positions.iter().min_by_key(|&&i| {
+				(i.abs_diff(self.selection), i < self.selection)
+			}) {
+			self.selection = closest;
+		}
+
 		self.fetch_commits(true);
 	}
 
@@ -312,7 +329,7 @@ impl CommitList {
 
 		if let Some(index) = index {
 			self.selection = index;
-			self.set_highlighted_selection_index();
+
 			Ok(())
 		} else {
 			anyhow::bail!("Could not select commit. It might not be loaded yet or it might be on a different branch.");
@@ -321,23 +338,34 @@ impl CommitList {
 
 	///
 	pub fn highlighted_selection_info(&self) -> (usize, usize) {
-		let amount = self
-			.highlights
-			.as_ref()
-			.map(|highlights| highlights.len())
-			.unwrap_or_default();
-		(self.highlighted_selection.unwrap_or_default(), amount)
+		(
+			self.match_positions
+				.partition_point(|&i| i <= self.selection),
+			self.match_positions.len(),
+		)
 	}
 
-	fn set_highlighted_selection_index(&mut self) {
-		self.highlighted_selection =
-			self.highlights.as_ref().and_then(|highlights| {
-				highlights.iter().position(|entry| {
-					entry == &self.commits[self.selection]
-				})
-			});
+	fn index_matches(&mut self, start: usize) {
+		if start == 0 {
+			self.match_positions.clear();
+		}
+		if let Some(highlights) = &self.highlights {
+			if start == 0 {
+				self.match_positions.extend(
+					highlights.iter().filter_map(|id| {
+						self.commits.get_index_of(id)
+					}),
+				);
+				self.match_positions.sort_unstable();
+			} else {
+				self.match_positions.extend(
+					(start..self.commits.len()).filter(|&i| {
+						highlights.contains(&self.commits[i])
+					}),
+				);
+			}
+		}
 	}
-
 	const fn selection(&self) -> usize {
 		self.selection
 	}
@@ -358,54 +386,26 @@ impl CommitList {
 	}
 
 	fn move_selection(&mut self, scroll: ScrollType) -> Result<bool> {
-		let needs_update = if self.items.highlighting() {
-			self.move_selection_highlighting(scroll)?
-		} else {
-			self.move_selection_normal(scroll)?
-		};
-
-		Ok(needs_update)
-	}
-
-	fn move_selection_highlighting(
-		&mut self,
-		scroll: ScrollType,
-	) -> Result<bool> {
-		let (current_index, selection_max) =
-			self.highlighted_selection_info();
-
-		let new_index = match scroll {
-			ScrollType::Up => current_index.saturating_sub(1),
-			ScrollType::Down => current_index.saturating_add(1),
-
-			//TODO: support this?
-			// ScrollType::Home => 0,
-			// ScrollType::End => self.selection_max(),
-			_ => return Ok(false),
-		};
-
-		let new_index =
-			cmp::min(new_index, selection_max.saturating_sub(1));
-
-		let index_changed = new_index != current_index;
-
-		if !index_changed {
-			return Ok(false);
+		let positions = &self.match_positions;
+		if positions.is_empty() {
+			return self.move_selection_normal(scroll);
 		}
-
-		let new_selected_commit =
-			self.highlights.as_ref().and_then(|highlights| {
-				highlights.iter().nth(new_index).copied()
-			});
-
-		if let Some(c) = new_selected_commit {
-			self.select_commit(c)?;
-			return Ok(true);
-		}
-
-		Ok(false)
+		let i = match scroll {
+			ScrollType::Up => positions
+				.partition_point(|&p| p < self.selection)
+				.checked_sub(1)
+				.unwrap_or(positions.len() - 1),
+			ScrollType::Down => {
+				positions.partition_point(|&p| p <= self.selection)
+					% positions.len()
+			}
+			_ => return self.move_selection_normal(scroll),
+		};
+		let changed = self.selection != positions[i];
+		self.selection = positions[i];
+		self.center_next_scroll.set(changed);
+		Ok(changed)
 	}
-
 	fn move_selection_normal(
 		&mut self,
 		scroll: ScrollType,
@@ -560,7 +560,7 @@ impl CommitList {
 			if normal {
 				theme.text(true, selected)
 			} else {
-				Style::default()
+				theme.commit_unhighlighted(selected)
 			},
 		);
 
@@ -645,7 +645,7 @@ impl CommitList {
 				theme.text(true, selected),
 			)
 		} else {
-			let s = theme.commit_unhighlighted();
+			let s = theme.commit_unhighlighted(selected);
 			(s, s, s, s, s, s)
 		};
 
@@ -855,52 +855,6 @@ impl CommitList {
 		self.selection.saturating_sub(self.items.index_offset())
 	}
 
-	fn select_next_highlight(&mut self) {
-		if self.highlights.is_none() {
-			return;
-		}
-
-		let old_selection = self.selection;
-
-		let mut offset = 0;
-		loop {
-			let hit_upper_bound =
-				old_selection + offset > self.selection_max();
-			let hit_lower_bound = offset > old_selection;
-
-			if !hit_upper_bound {
-				self.selection = old_selection + offset;
-
-				if self.selection_highlighted() {
-					break;
-				}
-			}
-
-			if !hit_lower_bound {
-				self.selection = old_selection - offset;
-
-				if self.selection_highlighted() {
-					break;
-				}
-			}
-
-			if hit_lower_bound && hit_upper_bound {
-				self.selection = old_selection;
-				break;
-			}
-
-			offset += 1;
-		}
-	}
-
-	fn selection_highlighted(&self) -> bool {
-		let commit = self.commits[self.selection];
-
-		self.highlights
-			.as_ref()
-			.is_some_and(|highlights| highlights.contains(&commit))
-	}
-
 	fn needs_data(&self, idx: usize, idx_max: usize) -> bool {
 		self.items.needs_data(idx, idx_max)
 	}
@@ -966,12 +920,17 @@ impl DrawableComponent for CommitList {
 
 		let height_in_lines = current_size.1 as usize;
 		let selection = self.relative_selection();
+		let current_top = self.scroll_top.get();
+		let in_view = current_top <= selection
+			&& selection
+				< current_top.saturating_add(height_in_lines);
 
-		self.scroll_top.set(calc_scroll_top(
-			self.scroll_top.get(),
-			height_in_lines,
-			selection,
-		));
+		let new_top = if self.center_next_scroll.take() && !in_view {
+			selection.saturating_sub(height_in_lines / 2)
+		} else {
+			calc_scroll_top(current_top, height_in_lines, selection)
+		};
+		self.scroll_top.set(new_top);
 
 		let title = format!(
 			"{} {}/{}",
@@ -1016,27 +975,32 @@ impl DrawableComponent for CommitList {
 impl Component for CommitList {
 	fn event(&mut self, ev: &Event) -> Result<EventState> {
 		if let Event::Key(k) = ev {
+			let (prev, next) = self.key_config.keys.log_match_keys();
 			let selection_changed =
 				if key_match(k, self.key_config.keys.move_up) {
-					self.move_selection(ScrollType::Up)?
+					self.move_selection_normal(ScrollType::Up)?
 				} else if key_match(k, self.key_config.keys.move_down)
 				{
+					self.move_selection_normal(ScrollType::Down)?
+				} else if key_match(k, prev) {
+					self.move_selection(ScrollType::Up)?
+				} else if key_match(k, next) {
 					self.move_selection(ScrollType::Down)?
 				} else if key_match(k, self.key_config.keys.shift_up)
 					|| key_match(k, self.key_config.keys.home)
 				{
-					self.move_selection(ScrollType::Home)?
+					self.move_selection_normal(ScrollType::Home)?
 				} else if key_match(
 					k,
 					self.key_config.keys.shift_down,
 				) || key_match(k, self.key_config.keys.end)
 				{
-					self.move_selection(ScrollType::End)?
+					self.move_selection_normal(ScrollType::End)?
 				} else if key_match(k, self.key_config.keys.page_up) {
-					self.move_selection(ScrollType::PageUp)?
+					self.move_selection_normal(ScrollType::PageUp)?
 				} else if key_match(k, self.key_config.keys.page_down)
 				{
-					self.move_selection(ScrollType::PageDown)?
+					self.move_selection_normal(ScrollType::PageDown)?
 				} else if key_match(
 					k,
 					self.key_config.keys.log_mark_commit,
@@ -1102,13 +1066,14 @@ mod tests {
 			Self {
 				title: String::new().into_boxed_str(),
 				selection: 0,
-				highlighted_selection: Option::None,
+				match_positions: Vec::new(),
 				highlights: Option::None,
 				tags: Option::None,
 				items: ItemBatch::default(),
 				commits: IndexSet::default(),
 				marked: Vec::default(),
 				scroll_top: Cell::default(),
+				center_next_scroll: Cell::default(),
 				local_branches: BTreeMap::default(),
 				remote_branches: BTreeMap::default(),
 				theme: SharedTheme::default(),
@@ -1318,5 +1283,26 @@ mod tests {
 		assert_eq!(spans[0].style.fg, Some(GRAPH_COLORS[0]));
 		assert_eq!(spans[1].style.fg, Some(GRAPH_COLORS[2]));
 		assert_eq!(spans[2].style.fg, Some(GRAPH_COLORS[2]));
+	}
+
+	#[test]
+	fn match_jumps_wrap_from_an_unmatched_row() -> Result<()> {
+		let mut list = build_commit_list_with_some_commits();
+		list.commits = list.items.iter().map(|e| e.id).collect();
+		list.highlights = Some(Rc::new(
+			[list.commits[2], list.commits[7]].into_iter().collect(),
+		));
+		list.index_matches(0);
+		assert_eq!(list.highlighted_selection_info(), (1, 2));
+		let (prev, next) = list.key_config.keys.log_match_keys();
+		list.event(&Event::Key((&next).into()))?;
+		assert_eq!(list.selection, 7);
+		list.move_selection(ScrollType::Down)?;
+		assert_eq!(list.selection, 2);
+		list.move_selection_normal(ScrollType::Home)?;
+		assert_eq!(list.highlighted_selection_info(), (0, 2));
+		list.event(&Event::Key((&prev).into()))?;
+		assert_eq!(list.selection, 7);
+		Ok(())
 	}
 }

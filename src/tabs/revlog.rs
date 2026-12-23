@@ -157,10 +157,7 @@ impl Revlog {
 		Ok(())
 	}
 
-	/// Computes graph rows for the current commit window. Rows
-	/// don't depend on the selection
-	/// so its is skipped while
-	/// [`CommitList::is_graph_ready`] holds the bag.
+	/// Build graph rows for the current window, not on every cursor move.
 	fn update_graph_rows(&mut self) {
 		let (slice, global_start) = self.list.get_loaded_slice();
 		if slice.is_empty() {
@@ -408,6 +405,8 @@ impl Revlog {
 			),
 			LogSearch::Results(results) => {
 				let info = self.list.highlighted_selection_info();
+				let (prev, next) =
+					self.key_config.keys.log_match_keys();
 
 				(
 					format!(
@@ -416,9 +415,11 @@ impl Revlog {
 						results.duration,
 					),
 					format!(
-						"({}/{})",
-						(info.0 + 1).min(info.1),
-						info.1
+						"({}/{}) Prev [{}] Next [{}]",
+						info.0,
+						info.1,
+						self.key_config.get_hint(prev),
+						self.key_config.get_hint(next)
 					),
 				)
 			}

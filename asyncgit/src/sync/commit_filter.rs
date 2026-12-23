@@ -6,12 +6,18 @@ use crate::error::Result;
 use bitflags::bitflags;
 use fuzzy_matcher::FuzzyMatcher;
 use git2::{Diff, Repository};
-use std::sync::Arc;
+use std::{cell::RefCell, path::PathBuf, sync::Arc};
 
 ///
 pub type SharedCommitFilterFn = Arc<
 	Box<dyn Fn(&Repository, &CommitId) -> Result<bool> + Send + Sync>,
 >;
+
+// Each search owns a short-lived Rayon pool. Mailmap is !Send, and
+// loading it per commit would repeatedly stat files on network mounts.
+thread_local! {
+ static MAILMAP: RefCell<Option<(PathBuf, Option<git2::Mailmap>)>> = const { RefCell::new(None) };
+}
 
 ///
 pub fn diff_contains_file(file_path: String) -> SharedCommitFilterFn {
@@ -46,12 +52,13 @@ bitflags! {
 		const FILENAMES = 1 << 2;
 		///
 		const AUTHORS = 1 << 3;
+		///
+		const COMMIT_HASHES = 1 << 4;
 		//TODO:
-		// const COMMIT_HASHES = 1 << 3;
 		// ///
-		// const DATES = 1 << 4;
+		// const DATES = 1 << 5;
 		// ///
-		// const DIFFS = 1 << 5;
+		// const DIFFS = 1 << 6;
 	}
 }
 
@@ -162,71 +169,82 @@ pub fn filter_commit_by_search(
 		move |repo: &Repository,
 		      commit_id: &CommitId|
 		      -> Result<bool> {
-			let mailmap = repo.mailmap()?;
+			let fields = filter.options.fields;
+			if fields.contains(SearchFields::COMMIT_HASHES)
+				&& filter.match_text(&commit_id.to_string())
+			{
+				return Ok(true);
+			}
+			if fields
+				.difference(SearchFields::COMMIT_HASHES)
+				.is_empty()
+			{
+				return Ok(false);
+			}
 			let commit = repo.find_commit((*commit_id).into())?;
-
-			let msg_summary_match = filter
-				.options
-				.fields
-				.contains(SearchFields::MESSAGE_SUMMARY)
-				.then(|| {
-					commit
-						.summary()
-						.ok()
-						.flatten()
-						.map(|msg| filter.match_text(msg))
-				})
-				.flatten()
-				.unwrap_or_default();
-
-			let msg_body_match = filter
-				.options
-				.fields
-				.contains(SearchFields::MESSAGE_BODY)
-				.then(|| {
-					commit
+			let matches = |msg: &str| filter.match_text(msg);
+			if fields.contains(SearchFields::MESSAGE_SUMMARY)
+				&& commit
+					.summary()
+					.ok()
+					.flatten()
+					.is_some_and(matches)
+				|| fields.contains(SearchFields::MESSAGE_BODY)
+					&& commit
 						.body()
 						.ok()
 						.flatten()
-						.map(|msg| filter.match_text(msg))
-				})
-				.flatten()
-				.unwrap_or_default();
-
-			let file_match = filter
-				.options
-				.fields
-				.contains(SearchFields::FILENAMES)
-				.then(|| {
-					get_commit_diff(
-						repo, *commit_id, None, None, None,
-					)
-					.ok()
-				})
-				.flatten()
-				.is_some_and(|diff| filter.match_diff(&diff));
-
-			let authors_match = if filter
-				.options
-				.fields
-				.contains(SearchFields::AUTHORS)
+						.is_some_and(matches)
 			{
-				let author = get_author_of_commit(&commit, &mailmap);
-				[author.email(), author.name()].iter().any(
-					|opt_haystack| {
-						opt_haystack.as_ref().is_ok_and(|haystack| {
-							filter.match_text(haystack)
-						})
-					},
+				return Ok(true);
+			}
+			if fields.contains(SearchFields::AUTHORS)
+				&& MAILMAP.with_borrow_mut(|cache| {
+					if cache
+						.as_ref()
+						.is_some_and(|(path, _)| path != repo.path())
+					{
+						*cache = None;
+					}
+					let (_, map) = cache.get_or_insert_with(|| {
+						(repo.path().to_owned(), repo.mailmap().ok())
+					});
+					let author = map.as_ref().map_or_else(
+						|| commit.author(),
+						|map| get_author_of_commit(&commit, map),
+					);
+					author.name().is_ok_and(matches)
+						|| author.email().is_ok_and(matches)
+				}) {
+				return Ok(true);
+			}
+			Ok(fields.contains(SearchFields::FILENAMES)
+				&& get_commit_diff(
+					repo, *commit_id, None, None, None,
 				)
-			} else {
-				false
-			};
-
-			Ok(msg_summary_match
-				|| msg_body_match
-				|| file_match
-				|| authors_match)
+				.is_ok_and(|diff| filter.match_diff(&diff)))
 		},
 	))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	#[test]
+	fn hash_search_matches_abbreviated_and_full_ids() -> Result<()> {
+		let (_dir, repo) = crate::sync::tests::repo_init()?;
+		let id = CommitId::from(repo.head()?.peel_to_commit()?.id());
+		let hash = id.to_string();
+		for pattern in [&hash[..7], &hash] {
+			let filter = filter_commit_by_search(
+				LogFilterSearch::new(LogFilterSearchOptions {
+					search_pattern: pattern.to_uppercase(),
+					fields: SearchFields::COMMIT_HASHES,
+					options: SearchOptions::empty(),
+				}),
+			);
+			assert!(filter(&repo, &id)?);
+		}
+		Ok(())
+	}
 }
