@@ -57,6 +57,7 @@ mod progress;
 mod pull;
 mod push;
 mod push_tags;
+mod reflog;
 pub mod remote_progress;
 pub mod remote_tags;
 mod revlog;
@@ -78,6 +79,7 @@ pub use crate::{
 	pull::{AsyncPull, FetchRequest},
 	push::{AsyncPush, PushRequest},
 	push_tags::{AsyncPushTags, PushTagsRequest},
+	reflog::AsyncReflog,
 	remote_progress::{RemoteProgress, RemoteProgressState},
 	revlog::{AsyncLog, FetchStatus},
 	status::{AsyncStatus, StatusParams},
@@ -130,6 +132,8 @@ pub enum AsyncGitNotification {
 	TreeFiles,
 	///
 	CommitFilter,
+	///
+	Reflog,
 	///
 	Delta,
 	/// staged/unstaged `(+.. -..)` line-count stats finished
