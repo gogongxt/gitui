@@ -73,9 +73,6 @@ insta = { version = "1.41.0", features = ["filters"] }
 pretty_assertions = "1.4"
 tempfile = "3"
 
-[build-dependencies]
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-
 [badges]
 maintenance = { status = "actively-developed" }
 

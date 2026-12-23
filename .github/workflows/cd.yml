@@ -11,6 +11,8 @@ permissions:
 
 jobs:
   release:
+    env:
+      GITUI_RELEASE: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -19,6 +21,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Get version
         id: get_version
@@ -40,8 +44,6 @@ jobs:
 
       - name: Build
         if: matrix.os != 'ubuntu-22.04'
-        env:
-          GITUI_RELEASE: 1
         run: cargo build
       - name: Run tests
         if: matrix.os != 'ubuntu-22.04'
@@ -76,30 +78,20 @@ jobs:
 
       - name: Build Release Mac
         if: matrix.os == 'macos-latest'
-        env:
-          GITUI_RELEASE: 1
         run: make release-mac
       - name: Build Release Mac x86
         if: matrix.os == 'macos-latest'
-        env:
-          GITUI_RELEASE: 1
         run: |
           rustup target add x86_64-apple-darwin
           make release-mac-x86
       - name: Build Release Linux
         if: matrix.os == 'ubuntu-latest'
-        env:
-          GITUI_RELEASE: 1
         run: make release-linux-musl
       - name: Build Release Win
         if: matrix.os == 'windows-latest'
-        env:
-          GITUI_RELEASE: 1
         run: make release-win
       - name: Build Release Linux ARM
         if: matrix.os == 'ubuntu-22.04'
-        env:
-          GITUI_RELEASE: 1
         run: make release-linux-arm
 
       - name: Set SHA
@@ -125,9 +117,10 @@ jobs:
 
       - name: Bump homebrew-core formula
         uses: mislav/bump-homebrew-formula-action@v3
-        if: "matrix.os == 'macos-latest' && !contains(github.ref, '-')" # skip prereleases
+        if: "matrix.os == 'macos-latest' && !contains(github.ref, '-') && env.HAS_BREW_TOKEN == 'true'"
         env:
           COMMITTER_TOKEN: ${{ secrets.BREW_TOKEN }}
+          HAS_BREW_TOKEN: ${{ secrets.BREW_TOKEN != '' }}
         with:
           formula-name: gitui
           # https://github.com/mislav/bump-homebrew-formula-action/issues/58
