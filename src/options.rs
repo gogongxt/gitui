@@ -38,6 +38,8 @@ struct OptionsData {
 	pub commit_msgs: Vec<String>,
 	#[serde(default)]
 	pub diff_mode: DiffMode,
+	pub commit_draft: Option<String>,
+	pub commit_draft_cursor: Option<(u16, u16)>,
 }
 
 const COMMIT_MSG_HISTORY_LENGTH: usize = 20;
@@ -194,6 +196,25 @@ impl Options {
 		}
 	}
 
+	pub const fn commit_draft(&self) -> Option<&String> {
+		self.data.commit_draft.as_ref()
+	}
+
+	pub const fn commit_draft_cursor(&self) -> Option<(u16, u16)> {
+		self.data.commit_draft_cursor
+	}
+
+	pub fn set_commit_draft(
+		&mut self,
+		msg: Option<String>,
+		cursor: Option<(u16, u16)>,
+	) {
+		self.data.commit_draft = msg.filter(|s| !s.is_empty());
+		self.data.commit_draft_cursor =
+			self.data.commit_draft.as_ref().and(cursor);
+		self.save();
+	}
+
 	fn save(&self) {
 		if let Err(e) = self.save_failable() {
 			log::error!("options save error: {e}");
@@ -217,9 +238,9 @@ impl Options {
 	fn save_failable(&self) -> Result<()> {
 		let dir = Self::options_file(&self.repo)?;
 
-		let mut file = File::create(dir)?;
 		let data =
 			to_string_pretty(&self.data, PrettyConfig::default())?;
+		let mut file = File::create(dir)?;
 		file.write_all(data.as_bytes())?;
 
 		Ok(())
@@ -229,5 +250,198 @@ impl Options {
 		let dir = repo_dir(&repo.borrow())?;
 		let dir = dir.join("gitui");
 		Ok(dir)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{Options, OptionsData};
+	use crate::app::Environment;
+	use asyncgit::sync::RepoPath;
+	use std::cell::RefCell;
+	use tempfile::TempDir;
+
+	fn init_repo(td: &TempDir) {
+		for args in [
+			&["init", "-q"][..],
+			&["config", "user.email", "t@t.t"][..],
+			&["config", "user.name", "t"][..],
+		] {
+			let status = std::process::Command::new("git")
+				.args(args)
+				.current_dir(td.path())
+				.status()
+				.unwrap();
+			assert!(status.success(), "git {:?}", args);
+		}
+	}
+
+	#[test]
+	fn set_commit_draft_normalizes_empty_to_none() {
+		let mut opts = Options::test_env();
+		opts.set_commit_draft(Some("wip: draft".to_string()), None);
+		assert_eq!(
+			opts.commit_draft(),
+			Some(&"wip: draft".to_string())
+		);
+
+		opts.set_commit_draft(Some(String::new()), None);
+		assert_eq!(opts.commit_draft(), None);
+
+		opts.set_commit_draft(None, None);
+		assert_eq!(opts.commit_draft(), None);
+	}
+
+	/// Clearing the draft text must also clear the saved cursor, so a
+	/// stale cursor can never outlive its text.
+	#[test]
+	fn clearing_draft_clears_cursor() {
+		let mut opts = Options::test_env();
+		opts.set_commit_draft(
+			Some("wip: draft".to_string()),
+			Some((2, 5)),
+		);
+		assert_eq!(opts.commit_draft_cursor(), Some((2, 5)));
+
+		// clearing via empty string clears the cursor too
+		opts.set_commit_draft(Some(String::new()), None);
+		assert_eq!(opts.commit_draft(), None);
+		assert_eq!(opts.commit_draft_cursor(), None);
+	}
+
+	/// Options files written by older gitui versions lack the
+	/// `commit_draft` field. Deserialization must treat it as `None`
+	/// (via `#[derive(Default)]`), not error.
+	#[test]
+	fn commit_draft_absent_in_old_options_file_defaults_to_none() {
+		let old_ron = r#"(
+            tab: 1,
+            diff: (
+                context: 3,
+                interhunk_lines: 0,
+                ignore_whitespace: false,
+            ),
+            status_show_untracked: None,
+            commit_msgs: [],
+        )"#;
+		let data: OptionsData = ron::from_str(old_ron).unwrap();
+		assert_eq!(data.commit_draft, None);
+		assert_eq!(data.commit_draft_cursor, None);
+		assert_eq!(data.tab, 1);
+	}
+
+	/// Draft should round-trip through the on-disk options file in a
+	/// real repo, so a fresh `Options` instance picks it up. This
+	/// covers the "reopen gitui after restart" path — both text and
+	/// saved cursor position.
+	#[test]
+	fn commit_draft_persists_to_disk() {
+		let td = TempDir::new().unwrap();
+		init_repo(&td);
+
+		let repo =
+			RefCell::new(RepoPath::Path(td.path().to_path_buf()));
+
+		// first instance: set a draft + cursor, which writes to disk
+		let opts1 = Options::new(repo);
+		opts1.borrow_mut().set_commit_draft(
+			Some("wip: from disk".to_string()),
+			Some((1, 3)),
+		);
+		drop(opts1);
+
+		// second instance over the same repo: should read both back
+		let opts2 = Options::new(RefCell::new(RepoPath::Path(
+			td.path().to_path_buf(),
+		)));
+		assert_eq!(
+			opts2.borrow().commit_draft(),
+			Some(&"wip: from disk".to_string()),
+		);
+		assert_eq!(
+			opts2.borrow().commit_draft_cursor(),
+			Some((1, 3))
+		);
+
+		// clearing also persists (and clears the cursor)
+		opts2.borrow_mut().set_commit_draft(None, None);
+		drop(opts2);
+
+		let opts3 = Options::new(RefCell::new(RepoPath::Path(
+			td.path().to_path_buf(),
+		)));
+		assert_eq!(opts3.borrow().commit_draft(), None);
+		assert_eq!(opts3.borrow().commit_draft_cursor(), None);
+	}
+
+	#[test]
+	fn commit_popup_open_restores_draft() {
+		use crate::popups::CommitPopup;
+
+		let td = TempDir::new().unwrap();
+		init_repo(&td);
+
+		let mut env = Environment::test_env();
+		env.repo =
+			RefCell::new(RepoPath::Path(td.path().to_path_buf()));
+
+		// seed a draft + cursor on disk via the options shared with the popup
+		env.options.borrow_mut().set_commit_draft(
+			Some("wip: popup restore".to_string()),
+			Some((0, 5)),
+		);
+
+		let mut popup = CommitPopup::new(&env);
+		popup.open(None).unwrap();
+
+		assert_eq!(
+			popup.get_text(),
+			"wip: popup restore",
+			"open() should restore the persisted draft in Normal mode"
+		);
+		assert_eq!(
+			popup.cursor(),
+			Some((0, 5)),
+			"open() should restore the saved cursor position"
+		);
+	}
+
+	/// Within a single session, c-q close preserves the in-memory
+	/// draft text but destroys the textarea (resetting cursor to
+	/// 0,0 on re-show). Reopening should restore the cursor that was
+	/// cached at hide time — not just the text.
+	#[test]
+	fn commit_popup_reopen_in_same_session_restores_cursor() {
+		use crate::popups::CommitPopup;
+
+		let td = TempDir::new().unwrap();
+		init_repo(&td);
+
+		let mut env = Environment::test_env();
+		env.repo =
+			RefCell::new(RepoPath::Path(td.path().to_path_buf()));
+
+		let mut popup = CommitPopup::new(&env);
+		popup.open(None).unwrap();
+		// type some text and move cursor to (0, 3)
+		popup.text_input_mut().set_text("wip".to_string());
+		popup.text_input_mut().set_cursor(0, 3);
+		assert_eq!(popup.cursor(), Some((0, 3)));
+
+		// simulate c-q: persist draft (saves text + cursor), then the
+		// textarea is hidden. CommitPopup::persist_draft reads the
+		// cursor via input.cursor() which falls back to the cache.
+		popup.persist_draft();
+		popup.hide_for_test();
+
+		// reopen in the same session — input still has text, so we
+		// hit the "same-session reopen" path. Cursor must come back.
+		popup.open(None).unwrap();
+		assert_eq!(popup.get_text(), "wip");
+		assert_eq!(
+			popup.cursor(),
+			Some((0, 3)),
+			"reopen in same session should restore cached cursor"
+		);
 	}
 }

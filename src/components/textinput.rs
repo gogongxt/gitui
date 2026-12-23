@@ -1,5 +1,5 @@
 use crate::app::Environment;
-use crate::keys::key_match;
+use crate::keys::{key_match, GituiKeyEvent};
 use crate::ui::Size;
 use crate::{
 	components::{
@@ -11,7 +11,7 @@ use crate::{
 	ui::{self, style::SharedTheme},
 };
 use anyhow::Result;
-use crossterm::event::Event;
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::{Block, Borders};
 use ratatui::{
 	layout::{Alignment, Rect},
@@ -53,6 +53,7 @@ pub struct TextInputComponent {
 	embed: bool,
 	textarea: Option<TextAreaComponent>,
 	select_state: SelectionState,
+	last_cursor: Option<(u16, u16)>,
 }
 
 impl TextInputComponent {
@@ -76,6 +77,7 @@ impl TextInputComponent {
 			embed: false,
 			textarea: None,
 			select_state: SelectionState::NotSelecting,
+			last_cursor: None,
 		}
 	}
 
@@ -186,6 +188,31 @@ impl TextInputComponent {
 		self.msg = msg.into();
 		if self.is_visible() {
 			self.show_inner_textarea();
+		}
+	}
+
+	/// Current cursor position as `(row, col)`. Falls back to the
+	/// last-known position when the textarea is not shown (e.g. after
+	/// `hide()`), so callers can persist the cursor after the popup is
+	/// closed. Returns `None` if no cursor was ever recorded.
+	pub fn cursor(&self) -> Option<(u16, u16)> {
+		self.textarea
+			.as_ref()
+			.map(|ta| {
+				let (row, col) = ta.cursor();
+				(
+					u16::try_from(row).unwrap_or(u16::MAX),
+					u16::try_from(col).unwrap_or(u16::MAX),
+				)
+			})
+			.or(self.last_cursor)
+	}
+
+	/// Move the cursor to `(row, col)`. Clamped to the text bounds by
+	/// `TextArea`. No-op if the textarea is not shown.
+	pub fn set_cursor(&mut self, row: u16, col: u16) {
+		if let Some(ta) = &mut self.textarea {
+			ta.move_cursor(CursorMove::Jump(row, col));
 		}
 	}
 
@@ -696,9 +723,11 @@ impl Component for TextInputComponent {
 					return Ok(EventState::Consumed);
 				}
 
-				if key_match(e, self.key_config.keys.newline)
-					&& self.input_type == InputType::Multiline
-				{
+				if self.input_type == InputType::Multiline
+					&& is_newline_key(
+						e,
+						&self.key_config.keys.newline,
+					) {
 					ta.insert_newline();
 					true
 				} else {
@@ -734,6 +763,11 @@ impl Component for TextInputComponent {
 	}
 
 	fn hide(&mut self) {
+		if self.input_type == InputType::Multiline {
+			// The final keystroke may have invalidated the cached text.
+			self.get_text();
+		}
+		self.last_cursor = self.cursor();
 		self.textarea = None;
 	}
 
@@ -743,9 +777,65 @@ impl Component for TextInputComponent {
 	}
 }
 
+/// Whether `ev` should insert a newline in a multiline input.
+///
+/// Matches the configured `newline` binding (Enter by default), and
+/// also accepts Alt+Enter and Shift+Enter unconditionally. This is so
+/// shift+enter works in terminals that send it as `ESC CR` (kitty's
+/// default `map shift+enter send_text all \e\r`), which crossterm
+/// decodes as `Alt+Enter` — and as `Shift+Enter` on terminals that use
+/// the kitty keyboard protocol. Hardcoded so users don't have to
+/// configure each variant.
+fn is_newline_key(ev: &KeyEvent, binding: &GituiKeyEvent) -> bool {
+	if key_match(ev, *binding) {
+		return true;
+	}
+	if ev.code == KeyCode::Enter {
+		let mods = ev.modifiers;
+		return mods == KeyModifiers::ALT
+			|| mods == KeyModifiers::SHIFT;
+	}
+	false
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn is_newline_key_matches_enter_alt_and_shift() {
+		// default `newline` binding is Enter with no modifiers
+		let binding =
+			GituiKeyEvent::new(KeyCode::Enter, KeyModifiers::empty());
+
+		let enter =
+			KeyEvent::new(KeyCode::Enter, KeyModifiers::empty());
+		assert!(is_newline_key(&enter, &binding));
+
+		let alt_enter =
+			KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT);
+		assert!(
+			is_newline_key(&alt_enter, &binding),
+			"Alt+Enter (kitty shift+enter via \\e\\r) should insert a newline"
+		);
+
+		let shift_enter =
+			KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+		assert!(
+			is_newline_key(&shift_enter, &binding),
+			"Shift+Enter should insert a newline"
+		);
+
+		// Ctrl+Enter must NOT be a newline — it's not in the accept set
+		let ctrl_enter =
+			KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);
+		assert!(!is_newline_key(&ctrl_enter, &binding));
+
+		// a non-Enter key never matches
+		let other =
+			KeyEvent::new(KeyCode::Char('a'), KeyModifiers::empty());
+		assert!(!is_newline_key(&other, &binding));
+	}
 
 	#[test]
 	fn test_smoke() {
@@ -763,6 +853,28 @@ mod tests {
 			ta.move_cursor(CursorMove::Back);
 			assert_eq!(ta.cursor(), (0, 0));
 		}
+	}
+
+	/// `cursor()` must return the last-known position after `hide()`,
+	/// so the commit draft cursor can be persisted when the popup is
+	/// closed via c-q (which calls `hide()` before `persist_draft`
+	/// reads the cursor).
+	#[test]
+	fn cursor_survives_hide() {
+		let env = Environment::test_env();
+		let mut comp = TextInputComponent::new(&env, "", "", false);
+		comp.show_inner_textarea();
+		comp.set_text(String::from("hello\nworld"));
+		comp.set_cursor(1, 3);
+		assert_eq!(comp.cursor(), Some((1, 3)));
+
+		comp.hide();
+		assert!(!comp.is_visible());
+		assert_eq!(
+			comp.cursor(),
+			Some((1, 3)),
+			"cursor should be retained after hide() for draft persistence"
+		);
 	}
 
 	#[test]
