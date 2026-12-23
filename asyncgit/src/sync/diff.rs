@@ -159,33 +159,12 @@ pub(crate) fn get_diff_raw<'a>(
 ) -> Result<Diff<'a>> {
 	// scope_time!("get_diff_raw");
 
-	let mut opt = git2::DiffOptions::new();
-	if let Some(options) = options {
-		opt.context_lines(options.context);
-		opt.ignore_whitespace(options.ignore_whitespace);
-		opt.interhunk_lines(options.interhunk_lines);
-	}
+	let mut opt = diff_options(options);
 	opt.pathspec(p);
 	opt.reverse(reverse);
 
 	let diff = if stage {
-		// diff against head
-		if let Ok(id) = get_head_repo(repo) {
-			let parent = repo.find_commit(id.into())?;
-
-			let tree = parent.tree()?;
-			repo.diff_tree_to_index(
-				Some(&tree),
-				Some(&repo.index()?),
-				Some(&mut opt),
-			)?
-		} else {
-			repo.diff_tree_to_index(
-				None,
-				Some(&repo.index()?),
-				Some(&mut opt),
-			)?
-		}
+		staged_diff_raw(repo, &mut opt)?
 	} else {
 		opt.include_untracked(true);
 		opt.recurse_untracked_dirs(true);
@@ -209,6 +188,65 @@ pub fn get_diff(
 	let diff = get_diff_raw(&repo, p, stage, false, options)?;
 
 	raw_diff_to_file_diff(&diff, work_dir)
+}
+
+/// Total staged insertions and deletions.
+pub fn get_staged_line_stats(
+	repo_path: &RepoPath,
+	options: Option<DiffOptions>,
+) -> Result<(usize, usize)> {
+	scope_time!("get_staged_line_stats");
+
+	let repo = repo(repo_path)?;
+	let diff = staged_diff_raw(&repo, &mut diff_options(options))?;
+	diff_line_stats(&diff)
+}
+
+/// Total unstaged insertions and deletions, excluding untracked files.
+pub fn get_unstaged_line_stats(
+	repo_path: &RepoPath,
+	options: Option<DiffOptions>,
+) -> Result<(usize, usize)> {
+	scope_time!("get_unstaged_line_stats");
+
+	let repo = repo(repo_path)?;
+	let diff = repo.diff_index_to_workdir(
+		None,
+		Some(&mut diff_options(options)),
+	)?;
+	diff_line_stats(&diff)
+}
+
+fn staged_diff_raw<'a>(
+	repo: &'a Repository,
+	options: &mut git2::DiffOptions,
+) -> Result<Diff<'a>> {
+	let tree = get_head_repo(repo)
+		.ok()
+		.map(|id| repo.find_commit(id.into())?.tree())
+		.transpose()?;
+	Ok(repo.diff_tree_to_index(
+		tree.as_ref(),
+		Some(&repo.index()?),
+		Some(options),
+	)?)
+}
+
+fn diff_line_stats(diff: &Diff<'_>) -> Result<(usize, usize)> {
+	let stats = diff.stats()?;
+	Ok((stats.insertions(), stats.deletions()))
+}
+
+/// Build `git2::DiffOptions` from the user-facing [`DiffOptions`],
+/// with no pathspec (whole-repo diff).
+fn diff_options(options: Option<DiffOptions>) -> git2::DiffOptions {
+	let mut opt = git2::DiffOptions::new();
+	if let Some(options) = options {
+		opt.context_lines(options.context);
+		opt.ignore_whitespace(options.ignore_whitespace);
+		opt.interhunk_lines(options.interhunk_lines);
+	}
+	opt
 }
 
 /// returns diff of a specific file inside a commit
@@ -415,7 +453,10 @@ fn new_file_content(path: &Path) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-	use super::{get_diff, get_diff_commit};
+	use super::{
+		get_diff, get_diff_commit, get_staged_line_stats,
+		get_unstaged_line_stats,
+	};
 	use crate::{
 		error::Result,
 		sync::{
@@ -485,6 +526,338 @@ mod tests {
 		.unwrap();
 
 		assert_eq!(diff.hunks.len(), 1);
+	}
+
+	#[test]
+	fn test_staged_line_stats_empty() {
+		let (_td, repo) = repo_init().unwrap();
+		let root = repo.path().parent().unwrap();
+		let repo_path: &RepoPath =
+			&root.as_os_str().to_str().unwrap().into();
+
+		assert_eq!(
+			get_staged_line_stats(repo_path, None).unwrap(),
+			(0, 0)
+		);
+	}
+
+	#[test]
+	fn test_staged_line_stats_add_delete() {
+		let file_path = Path::new("foo.txt");
+		let (_td, repo) = repo_init().unwrap();
+		let root = repo.path().parent().unwrap();
+		let repo_path: &RepoPath =
+			&root.as_os_str().to_str().unwrap().into();
+
+		// commit initial content
+		File::create(root.join(file_path))
+			.unwrap()
+			.write_all(b"a\nb\nc\nd\n")
+			.unwrap();
+		stage_add_file(repo_path, file_path).unwrap();
+		commit(repo_path, "init").unwrap();
+
+		// stage a mix of additions and deletions
+		fs::write(root.join(file_path), b"a\nB\nc\nd\ne\nf\n")
+			.unwrap();
+		stage_add_file(repo_path, file_path).unwrap();
+
+		// +B, +e, +f (3 adds); original b line deleted (1 del)
+		assert_eq!(
+			get_staged_line_stats(repo_path, None).unwrap(),
+			(3, 1)
+		);
+	}
+
+	#[test]
+	fn test_staged_line_stats_sums_across_files() {
+		let (_td, repo) = repo_init().unwrap();
+		let root = repo.path().parent().unwrap();
+		let repo_path: &RepoPath =
+			&root.as_os_str().to_str().unwrap().into();
+
+		File::create(root.join("a.txt"))
+			.unwrap()
+			.write_all(b"first\n")
+			.unwrap();
+		stage_add_file(repo_path, Path::new("a.txt")).unwrap();
+		commit(repo_path, "init").unwrap();
+
+		File::create(root.join("a.txt"))
+			.unwrap()
+			.write_all(b"first\nsecond\n")
+			.unwrap();
+		stage_add_file(repo_path, Path::new("a.txt")).unwrap();
+
+		File::create(root.join("b.txt"))
+			.unwrap()
+			.write_all(b"x\ny\n")
+			.unwrap();
+		stage_add_file(repo_path, Path::new("b.txt")).unwrap();
+
+		// a.txt: +1 -0, b.txt (new file): +2 -0
+		assert_eq!(
+			get_staged_line_stats(repo_path, None).unwrap(),
+			(3, 0)
+		);
+	}
+
+	#[test]
+	fn test_unstaged_line_stats_empty() {
+		let (_td, repo) = repo_init().unwrap();
+		let root = repo.path().parent().unwrap();
+		let repo_path: &RepoPath =
+			&root.as_os_str().to_str().unwrap().into();
+
+		assert_eq!(
+			get_unstaged_line_stats(repo_path, None).unwrap(),
+			(0, 0)
+		);
+	}
+
+	#[test]
+	fn test_unstaged_line_stats_add_delete() {
+		let file_path = Path::new("foo.txt");
+		let (_td, repo) = repo_init().unwrap();
+		let root = repo.path().parent().unwrap();
+		let repo_path: &RepoPath =
+			&root.as_os_str().to_str().unwrap().into();
+
+		// commit initial content
+		File::create(root.join(file_path))
+			.unwrap()
+			.write_all(b"a\nb\nc\nd\n")
+			.unwrap();
+		stage_add_file(repo_path, file_path).unwrap();
+		commit(repo_path, "init").unwrap();
+
+		// unstaged mix of additions and deletions
+		fs::write(root.join(file_path), b"a\nB\nc\nd\ne\nf\n")
+			.unwrap();
+
+		// +B, +e, +f (3 adds); original b line deleted (1 del)
+		assert_eq!(
+			get_unstaged_line_stats(repo_path, None).unwrap(),
+			(3, 1)
+		);
+	}
+
+	#[test]
+	fn test_unstaged_line_stats_sums_across_files() {
+		let (_td, repo) = repo_init().unwrap();
+		let root = repo.path().parent().unwrap();
+		let repo_path: &RepoPath =
+			&root.as_os_str().to_str().unwrap().into();
+
+		File::create(root.join("a.txt"))
+			.unwrap()
+			.write_all(b"first\n")
+			.unwrap();
+		stage_add_file(repo_path, Path::new("a.txt")).unwrap();
+		commit(repo_path, "init").unwrap();
+
+		// a.txt: +1 -0 (unstaged)
+		fs::write(root.join("a.txt"), b"first\nsecond\n").unwrap();
+
+		// b.txt: +2 -0 (staged new file, should NOT count for unstaged)
+		File::create(root.join("b.txt"))
+			.unwrap()
+			.write_all(b"x\ny\n")
+			.unwrap();
+		stage_add_file(repo_path, Path::new("b.txt")).unwrap();
+
+		// only a.txt counts: +1 -0
+		assert_eq!(
+			get_unstaged_line_stats(repo_path, None).unwrap(),
+			(1, 0)
+		);
+	}
+
+	#[test]
+	fn test_unstaged_line_stats_ignores_untracked() {
+		let file_path = Path::new("foo.txt");
+		let (_td, repo) = repo_init().unwrap();
+		let root = repo.path().parent().unwrap();
+		let repo_path: &RepoPath =
+			&root.as_os_str().to_str().unwrap().into();
+
+		// commit initial content
+		File::create(root.join(file_path))
+			.unwrap()
+			.write_all(b"a\nb\n")
+			.unwrap();
+		stage_add_file(repo_path, file_path).unwrap();
+		commit(repo_path, "init").unwrap();
+
+		// tracked file: +1 -1
+		fs::write(root.join(file_path), b"a\nB\nC\n").unwrap();
+
+		// untracked new file with 5 added lines: should be excluded
+		File::create(root.join("untracked.txt"))
+			.unwrap()
+			.write_all(b"1\n2\n3\n4\n5\n")
+			.unwrap();
+
+		// only the tracked file's +2 -1 counts
+		assert_eq!(
+			get_unstaged_line_stats(repo_path, None).unwrap(),
+			(2, 1)
+		);
+	}
+
+	/// Benchmark + correctness check: the single-bulk-diff
+	/// `get_unstaged_line_stats` must produce the same counts as the
+	/// old per-file fold over `get_diff`, and must be substantially
+	/// faster. Re-implements the old algorithm inline (so we don't
+	/// keep the slow path around in production code) and compares both
+	/// against the same repo.
+	///
+	/// Marked `#[ignore]` because it is a timing benchmark (flaky on
+	/// loaded/CI machines and not a correctness gate); run explicitly
+	/// with `cargo test -p asyncgit bench_unstaged_line_stats -- --ignored`.
+	#[test]
+	#[ignore = "timing benchmark; run with --ignored"]
+	fn bench_unstaged_line_stats() {
+		use std::time::Instant;
+
+		let (_td, repo) = repo_init().unwrap();
+		let root = repo.path().parent().unwrap();
+		let repo_path: &RepoPath =
+			&root.as_os_str().to_str().unwrap().into();
+
+		// Build a repo with many tracked files that each have unstaged
+		// adds+deletes, so the per-file fold has real work to do.
+		const NUM_FILES: usize = 80;
+		const LINES_PER_FILE: usize = 60;
+
+		for i in 0..NUM_FILES {
+			let path = format!("file_{i:03}.txt");
+			// initial committed content
+			let initial: String = (0..LINES_PER_FILE)
+				.map(|l| format!("line {l}\n"))
+				.collect();
+			fs::write(root.join(&path), initial.as_bytes()).unwrap();
+			stage_add_file(repo_path, Path::new(&path)).unwrap();
+		}
+		commit(repo_path, "init").unwrap();
+
+		// now mutate every tracked file: replace ~half the lines
+		for i in 0..NUM_FILES {
+			let path = format!("file_{i:03}.txt");
+			let modified: String = (0..LINES_PER_FILE)
+				.map(|l| {
+					if l % 2 == 0 {
+						format!("changed {l}\n")
+					} else {
+						format!("line {l}\n")
+					}
+				})
+				.collect();
+			fs::write(root.join(&path), modified.as_bytes()).unwrap();
+		}
+
+		// --- old per-file algorithm (re-implemented inline) ---
+		let old_impl = |repo_path: &RepoPath,
+		                options: Option<super::DiffOptions>|
+		 -> (usize, usize) {
+			use super::DiffLineType;
+			let items = super::super::status::get_status(
+				repo_path,
+				super::super::status::StatusType::WorkingDir,
+				None,
+			)
+			.unwrap();
+
+			items.iter().fold(
+				(0usize, 0usize),
+				|(added, deleted), item| {
+					if matches!(
+						item.status,
+						super::super::status::StatusItemType::New
+					) {
+						return (added, deleted);
+					}
+
+					let Ok(diff) = get_diff(
+						repo_path, &item.path, false, options,
+					) else {
+						return (added, deleted);
+					};
+
+					diff.hunks
+						.iter()
+						.flat_map(|hunk| hunk.lines.iter())
+						.fold((added, deleted), |(a, d), line| {
+							match line.line_type {
+								DiffLineType::Add => (a + 1, d),
+								DiffLineType::Delete => (a, d + 1),
+								_ => (a, d),
+							}
+						})
+				},
+			)
+		};
+
+		// Warm up (populate any git2/index caches) so we compare the
+		// steady-state cost, not first-touch disk reads.
+		let _ = old_impl(repo_path, None);
+		let _ = get_unstaged_line_stats(repo_path, None).unwrap();
+
+		// Correctness: both must agree.
+		let expected = old_impl(repo_path, None);
+		let actual =
+			get_unstaged_line_stats(repo_path, None).unwrap();
+		assert_eq!(
+			actual, expected,
+			"optimized line stats diverged from per-file fold"
+		);
+		// sanity: the benchmark actually has non-trivial changes
+		assert!(
+			expected.0 > 0 && expected.1 > 0,
+			"benchmark repo produced no changes: {expected:?}"
+		);
+
+		// Timing: run each a few times and take the median to dampen
+		// scheduling noise.
+		const RUNS: usize = 5;
+		let time_old = {
+			let mut samples: Vec<u128> = (0..RUNS)
+				.map(|_| {
+					let t = Instant::now();
+					let _ = old_impl(repo_path, None);
+					t.elapsed().as_micros()
+				})
+				.collect();
+			samples.sort_unstable();
+			samples[samples.len() / 2]
+		};
+		let time_new = {
+			let mut samples: Vec<u128> = (0..RUNS)
+				.map(|_| {
+					let t = Instant::now();
+					let _ = get_unstaged_line_stats(repo_path, None)
+						.unwrap();
+					t.elapsed().as_micros()
+				})
+				.collect();
+			samples.sort_unstable();
+			samples[samples.len() / 2]
+		};
+
+		eprintln!(
+			"bench_unstaged_line_stats: {NUM_FILES} files, \
+			 {expected:?} — old={time_old}us, new={time_new}us, \
+			 speedup={:.1}x",
+			time_old as f64 / time_new.max(1) as f64
+		);
+
+		// The bulk-stats path should be clearly faster. Use a generous
+		// threshold (2x) so this stays green on slow/loaded machines
+		// while still catching a regression that removes the win.
+		assert!(
+			time_new * 2 < time_old,
+			"optimized path not faster: old={time_old}us new={time_new}us"
+		);
 	}
 
 	static HUNK_A: &str = r"

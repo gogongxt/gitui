@@ -20,8 +20,9 @@ use asyncgit::{
 		self, status::StatusType, RepoPath, RepoPathRef, RepoState,
 	},
 	sync::{BranchCompare, CommitId},
-	AsyncDiff, AsyncGitNotification, AsyncStatus, DiffParams,
-	DiffType, PushType, StatusItem, StatusParams,
+	AsyncDiff, AsyncGitNotification, AsyncLineStats, AsyncStatus,
+	DiffParams, DiffType, LineStats, PushType, StatusItem,
+	StatusParams,
 };
 use crossterm::event::Event;
 use itertools::Itertools;
@@ -75,7 +76,11 @@ pub struct Status {
 	git_state: RepoState,
 	git_status_workdir: AsyncStatus,
 	git_status_stage: AsyncStatus,
+	/// background `(+.. -..)` line-count computation; never blocks
+	/// the UI thread. See [`AsyncLineStats`].
+	git_line_stats: AsyncLineStats,
 	git_branch_state: Option<BranchCompare>,
+	line_stats: LineStats,
 	git_branch_name: cached::BranchName,
 	queue: Queue,
 	git_action_executed: bool,
@@ -192,8 +197,13 @@ impl Status {
 				repo_clone,
 				env.sender_git.clone(),
 			),
+			git_line_stats: AsyncLineStats::new(
+				env.repo.borrow().clone(),
+				&env.sender_git,
+			),
 			git_action_executed: false,
 			git_branch_state: None,
+			line_stats: LineStats::default(),
 			git_branch_name: cached::BranchName::new(
 				env.repo.clone(),
 			),
@@ -208,37 +218,31 @@ impl Status {
 		f: &mut ratatui::Frame,
 		chunks: &[ratatui::layout::Rect],
 	) {
-		if let Some(branch_name) = self.git_branch_name.last() {
-			let ahead_behind = self
-				.git_branch_state
-				.as_ref()
-				.map_or_else(String::new, |state| {
-					format!(
-						"\u{2191}{} \u{2193}{} ",
-						state.ahead, state.behind,
-					)
-				});
-
-			let w = Paragraph::new(format!(
-				"{ahead_behind}{{{branch_name}}}"
-			))
-			.alignment(Alignment::Right);
-
-			let mut rect = if self.index_wd.focused() {
-				let mut rect = chunks[0];
-				rect.y += rect.height.saturating_sub(1);
-				rect
-			} else {
-				chunks[1]
-			};
-
-			rect.x += 1;
-			rect.width = rect.width.saturating_sub(2);
-			rect.height = rect
-				.height
-				.saturating_sub(rect.height.saturating_sub(1));
-
-			f.render_widget(w, rect);
+		let branch = self.git_branch_name.last().map(|name| {
+			self.git_branch_state.as_ref().map_or_else(
+				|| format!("({name})"),
+				|s| format!("({name} ↑{} ↓{})", s.ahead, s.behind),
+			)
+		});
+		for (mut rect, (added, deleted), branch) in [
+			(chunks[0], self.line_stats.unstaged, branch),
+			(chunks[1], self.line_stats.staged, None),
+		] {
+			if rect.height == 0 || rect.width <= 2 {
+				continue;
+			}
+			let counts = (added != 0 || deleted != 0)
+				.then(|| format!("(+{added} -{deleted})"));
+			let text = counts.into_iter().chain(branch).join(" ");
+			if !text.is_empty() {
+				rect.x += 1;
+				rect.width -= 2;
+				rect.height = 1;
+				f.render_widget(
+					Paragraph::new(text).alignment(Alignment::Right),
+					rect,
+				);
+			}
 		}
 	}
 
@@ -398,6 +402,8 @@ impl Status {
 				config,
 			))?;
 
+			self.git_line_stats
+				.fetch(self.options.borrow().diff_options())?;
 			self.git_state = sync::repo_state(&self.repo.borrow())
 				.unwrap_or(RepoState::Clean);
 
@@ -412,6 +418,7 @@ impl Status {
 		self.git_diff.is_pending()
 			|| self.git_status_stage.is_pending()
 			|| self.git_status_workdir.is_pending()
+			|| self.git_line_stats.is_pending()
 	}
 
 	fn check_remotes(&mut self) {
@@ -440,6 +447,11 @@ impl Status {
 			AsyncGitNotification::Diff => self.update_diff()?,
 			AsyncGitNotification::Delta => self.diff.apply_delta(),
 			AsyncGitNotification::Status => self.update_status()?,
+			AsyncGitNotification::LineStats => {
+				if let Some(stats) = self.git_line_stats.last()? {
+					self.line_stats = stats;
+				}
+			}
 			AsyncGitNotification::Branches => self.check_remotes(),
 			AsyncGitNotification::Push
 			| AsyncGitNotification::Pull
