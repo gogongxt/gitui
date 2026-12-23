@@ -12,7 +12,7 @@ pub use scrolllist::{draw_list, draw_list_block};
 pub use stateful_paragraph::{
 	ParagraphState, ScrollPos, StatefulParagraph,
 };
-pub use syntax_text::{AsyncSyntaxJob, SyntaxText};
+pub use syntax_text::{bat_available, AsyncSyntaxJob, SyntaxText};
 
 use crate::keys::{key_match, SharedKeyConfig};
 

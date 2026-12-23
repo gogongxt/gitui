@@ -99,6 +99,18 @@ impl SyntaxTextComponent {
 		self.current_file = None;
 	}
 
+	pub fn load_directory(
+		&mut self,
+		root: std::path::PathBuf,
+		dir: String,
+		depth: u8,
+	) {
+		self.current_file =
+			Some((dir.clone(), Either::Right(String::new())));
+		self.syntax_progress = None;
+		self.async_highlighting
+			.spawn(AsyncSyntaxJob::directory(root, dir, depth));
+	}
 	///
 	pub fn load_file(&mut self, path: String, item: &TreeFile) {
 		let already_loaded = self
@@ -118,11 +130,25 @@ impl SyntaxTextComponent {
 							content.clone(),
 							path.clone(),
 							self.theme.get_syntax(),
-						),
+						)
+						.with_line_numbers(true),
 					);
 
+					// When `bat` is available the async job will produce a
+					// highlighted result shortly. Show a blank placeholder
+					// instead of the plain content so the pane does not
+					// flash from plain text to the colored bat output.
+					// Without `bat` the syntect fallback still colors the
+					// text, but the plain placeholder gives instant
+					// feedback while that runs.
+					let placeholder = if ui::bat_available() {
+						String::new()
+					} else {
+						content
+					};
+
 					self.current_file =
-						Some((path, Either::Right(content)));
+						Some((path, Either::Right(placeholder)));
 				}
 				Err(e) => {
 					self.current_file = Some((
