@@ -1170,6 +1170,7 @@ dependencies = [
  "scopetime",
  "serde",
  "shellexpand",
+ "shlex",
  "simplelog",
  "struct-patch",
  "syntect",

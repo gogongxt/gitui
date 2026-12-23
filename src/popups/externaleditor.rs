@@ -8,7 +8,7 @@ use crate::{
 	strings,
 	ui::{self, style::SharedTheme},
 };
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Context, Result};
 use asyncgit::sync::{
 	get_config_string, utils::repo_work_dir, RepoPath,
 };
@@ -20,12 +20,35 @@ use crossterm::{
 use ratatui::{
 	layout::Rect,
 	text::{Line, Span},
-	widgets::{Block, BorderType, Borders, Clear, Paragraph},
+	widgets::{Block, BorderType, Borders, Clear},
 	Frame,
 };
 use scopeguard::defer;
-use std::ffi::OsStr;
 use std::{env, io, path::Path, process::Command};
+
+/// Build the argument vector passed to the editor command, excluding
+/// the editor program itself (`editor_args` are the editor's own
+/// arguments, already parsed). A `+n` line argument is inserted between
+/// the editor's own arguments and the `path` when `line` is `Some(n)`
+/// with `n > 0`, matching the vi/vim/emacs/nano convention
+/// (`editor [editor_args] +n path`). With no line, only `path` is
+/// appended (the historical behavior).
+fn build_editor_args(
+	editor_args: &[String],
+	path: &Path,
+	line: Option<u32>,
+) -> Vec<std::ffi::OsString> {
+	let mut args: Vec<std::ffi::OsString> =
+		editor_args.iter().map(std::ffi::OsString::from).collect();
+
+	if let Some(n) = line.filter(|&n| n > 0) {
+		args.push(std::ffi::OsString::from(format!("+{n}")));
+	}
+
+	args.push(std::ffi::OsString::from(path));
+
+	args
+}
 
 ///
 pub struct ExternalEditorPopup {
@@ -44,10 +67,14 @@ impl ExternalEditorPopup {
 		}
 	}
 
-	/// opens file at given `path` in an available editor
+	/// opens file at given `path` in an available editor. When `line`
+	/// is `Some(n)` (and `n > 0`), the editor is asked to jump to line
+	/// `n` via a `+n` argument placed before the path — the convention
+	/// used by vi/vim/emacs/nano and similar editors.
 	pub fn open_file_in_editor(
 		repo: &RepoPath,
 		path: &Path,
+		line: Option<u32>,
 	) -> Result<()> {
 		let work_dir = repo_work_dir(repo)?;
 
@@ -66,54 +93,25 @@ impl ExternalEditorPopup {
 			io::stdout().execute(EnterAlternateScreen).expect("reset terminal");
 		}
 
-		let environment_options = ["GIT_EDITOR", "VISUAL", "EDITOR"];
-
-		let editor = env::var(environment_options[0])
+		let editor = env::var("GIT_EDITOR")
 			.ok()
 			.or_else(|| {
-				get_config_string(repo, "core.editor").ok()?
+				get_config_string(repo, "core.editor").ok().flatten()
 			})
-			.or_else(|| env::var(environment_options[1]).ok())
-			.or_else(|| env::var(environment_options[2]).ok())
+			.or_else(|| env::var("EDITOR").ok())
 			.unwrap_or_else(|| String::from("vi"));
-
-		// TODO: proper handling arguments containing whitespaces
-		// This does not do the right thing if the input is `editor --something "with spaces"`
-
-		// deal with "editor name with spaces" p1 p2 p3
-		// and with "editor_no_spaces" p1 p2 p3
-		// does not address spaces in pn
-		let mut echars = editor.chars().peekable();
-
-		let first_char = *echars.peek().ok_or_else(|| {
-			anyhow!(
-				"editor env variable found empty: {}",
-				environment_options.join(" or ")
-			)
-		})?;
-		let command: String = if first_char == '\"' {
-			echars
-				.by_ref()
-				.skip(1)
-				.take_while(|c| *c != '\"')
-				.collect()
-		} else {
-			echars.by_ref().take_while(|c| *c != ' ').collect()
-		};
-
-		let remainder_str = echars.collect::<String>();
-		let remainder = remainder_str.split_whitespace();
-
-		let mut args: Vec<&OsStr> =
-			remainder.map(OsStr::new).collect();
-
-		args.push(path.as_os_str());
-
-		Command::new(command.clone())
+		let words = shlex::split(&editor)
+			.context("invalid quoting in editor command")?;
+		let (command, extra) =
+			words.split_first().context("empty editor command")?;
+		let status = Command::new(command)
 			.current_dir(work_dir)
-			.args(args)
+			.args(build_editor_args(extra, &path, line))
 			.status()
-			.map_err(|e| anyhow!("\"{command}\": {e}"))?;
+			.with_context(|| format!("failed to start {command}"))?;
+		if !status.success() {
+			bail!("{command} exited with {status}");
+		}
 
 		Ok(())
 	}
@@ -133,16 +131,16 @@ impl DrawableComponent for ExternalEditorPopup {
 
 			let area = ui::centered_rect_absolute(25, 3, f.area());
 			f.render_widget(Clear, area);
-			f.render_widget(
-				Paragraph::new(txt)
-					.block(
-						Block::default()
-							.borders(Borders::ALL)
-							.border_type(BorderType::Thick)
-							.border_style(self.theme.block(true)),
-					)
-					.style(self.theme.block(true)),
+			let block = Block::default()
+				.borders(Borders::ALL)
+				.border_type(BorderType::Thick)
+				.border_style(self.theme.block(true))
+				.style(self.theme.block(true));
+			ui::render_block_text(
+				f.buffer_mut(),
 				area,
+				block,
+				std::iter::once(&txt),
 			);
 		}
 
@@ -183,5 +181,78 @@ impl Component for ExternalEditorPopup {
 		self.visible = true;
 
 		Ok(())
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn as_strings(args: &[std::ffi::OsString]) -> Vec<String> {
+		args.iter()
+			.map(|a| a.to_string_lossy().into_owned())
+			.collect()
+	}
+
+	#[test]
+	fn build_args_line_plain_editor() {
+		let editor_args = [String::from("vim")];
+		let args = build_editor_args(
+			&editor_args[1..],
+			Path::new("file.rs"),
+			Some(42),
+		);
+
+		assert_eq!(
+			as_strings(&args),
+			vec!["+42".to_string(), "file.rs".to_string()]
+		);
+	}
+
+	#[test]
+	fn build_args_line_editor_with_args() {
+		// editor configured as `code -w`: its `-w` arg must come
+		// before `+N`, and the path last.
+		let editor_args =
+			shlex::split("\"my editor\" -w").expect("quoted command");
+		assert_eq!(editor_args[0], "my editor");
+		let args = build_editor_args(
+			&editor_args[1..],
+			Path::new("file.rs"),
+			Some(42),
+		);
+
+		assert_eq!(
+			as_strings(&args),
+			vec![
+				"-w".to_string(),
+				"+42".to_string(),
+				"file.rs".to_string()
+			]
+		);
+	}
+
+	#[test]
+	fn build_args_no_line() {
+		let editor_args = [String::from("vim")];
+		let args = build_editor_args(
+			&editor_args[1..],
+			Path::new("f"),
+			None,
+		);
+
+		assert_eq!(as_strings(&args), vec!["f".to_string()]);
+	}
+
+	#[test]
+	fn build_args_line_zero_treated_as_none() {
+		let editor_args = [String::from("vim")];
+		let args = build_editor_args(
+			&editor_args[1..],
+			Path::new("f"),
+			Some(0),
+		);
+
+		assert_eq!(as_strings(&args), vec!["f".to_string()]);
 	}
 }

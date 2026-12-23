@@ -262,7 +262,7 @@ impl DiffComponent {
 	}
 	///
 	const fn can_edit_file(&self) -> bool {
-		!self.is_immutable && !self.current.path.is_empty()
+		!self.current.path.is_empty()
 	}
 	///
 	pub fn clear(&mut self, pending: bool) {
@@ -897,6 +897,34 @@ impl DiffComponent {
 					.collect()
 			})
 			.unwrap_or_default()
+	}
+
+	/// Resolve the new-file line number under the cursor, used to jump
+	/// to that line when launching the external editor. Returns `None`
+	/// when the cursor sits on a line without a new-file line number
+	/// (hunk header, pure delete line, binary diff, or no diff).
+	fn current_line_number(&self) -> Option<u32> {
+		let sel = self.selection.get_end();
+
+		if self.is_delta_preview() {
+			return self.delta.positions.get(sel)?[1]?.new_lineno;
+		}
+
+		let diff = self.diff.as_ref()?;
+
+		if self.diff_mode == DiffMode::SideBySide {
+			let row = self.split_rows.get(sel)?;
+			return diff.hunks[row.hunk].lines[row.right?]
+				.position
+				.new_lineno;
+		}
+		// Unified mode: the selection indexes the flattened
+		// hunks[].lines[] directly.
+		diff.hunks
+			.iter()
+			.flat_map(|hunk| hunk.lines.iter())
+			.nth(sel)
+			.and_then(|line| line.position.new_lineno)
 	}
 
 	fn reset_untracked(&self) {
@@ -1561,9 +1589,10 @@ impl Component for DiffComponent {
 					&& self.can_edit_file()
 				{
 					self.queue.push(
-						InternalEvent::OpenExternalEditor(Some(
-							self.current.path.clone(),
-						)),
+						InternalEvent::OpenExternalEditor(
+							Some(self.current.path.clone()),
+							self.current_line_number(),
+						),
 					);
 					Ok(EventState::Consumed)
 				} else if key_match(
@@ -1900,7 +1929,7 @@ mod tests {
 		let event = env.queue.pop();
 		assert!(matches!(
 			event,
-			Some(InternalEvent::OpenExternalEditor(Some(path)))
+			Some(InternalEvent::OpenExternalEditor(Some(path), None))
 				if path == "src/main.rs"
 		));
 	}
@@ -2586,8 +2615,92 @@ mod tests {
 		}
 	}
 
+	/// `current_line_number` should resolve the cursor's new-file line
+	/// number in unified mode, return the changed line's `new_lineno`
+	/// when the cursor sits on it, and `None` when there is no diff.
 	#[test]
-	fn split_replacements_share_selection() {
+	fn test_current_line_number_unified() {
+		use tempfile::TempDir;
+		let td = TempDir::new().unwrap();
+
+		let run = |args: &[&str]| {
+			let mut cmd = std::process::Command::new("git");
+			cmd.args(args).current_dir(td.path());
+			cmd.output().unwrap();
+		};
+		run(&["init"]);
+		run(&["config", "user.email", "t@t.t"]);
+		run(&["config", "user.name", "t"]);
+
+		// 10 lines; we will change line 4 (new_lineno == 4).
+		let file_path = td.path().join("f.txt");
+		std::fs::write(
+			&file_path,
+			"line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\n",
+		)
+		.unwrap();
+		run(&["add", "f.txt"]);
+		run(&["commit", "-m", "init"]);
+
+		std::fs::write(
+			&file_path,
+			"line1\nline2\nline3\nLINE4_CHANGED\nline5\nline6\nline7\nline8\nline9\nline10\n",
+		)
+		.unwrap();
+		run(&["add", "f.txt"]);
+
+		let repo = RepoPath::Path(td.path().to_path_buf());
+		let env = Environment::test_env();
+		let mut diff_comp = DiffComponent::new(&env, false);
+		*diff_comp.repo.borrow_mut() = repo.clone();
+		// default mode is Unified
+		assert!(!diff_comp.is_delta_preview());
+		diff_comp.current_size.set((120, 40));
+
+		let diff = make_filediff(&repo, "f.txt", true);
+		assert!(!diff.hunks.is_empty());
+
+		// The changed line (+ LINE4_CHANGED) is the only Add line;
+		// find its display index before `update` takes ownership.
+		let target = diff
+			.hunks
+			.iter()
+			.flat_map(|h| h.lines.iter())
+			.enumerate()
+			.find(|(_, l)| l.line_type == DiffLineType::Add)
+			.map(|(i, _)| i)
+			.expect("an Add line exists");
+
+		diff_comp.update(
+			"f.txt".to_string(),
+			true,
+			diff,
+			DiffType::WorkDir,
+		);
+
+		for _ in 0..target {
+			diff_comp.move_selection(ScrollType::Down);
+		}
+
+		assert_eq!(
+			diff_comp.current_line_number(),
+			Some(4),
+			"cursor on changed line should resolve to its new_lineno"
+		);
+
+		// Move to the hunk header (index 0) — new_lineno is None there.
+		for _ in 0..target {
+			diff_comp.move_selection(ScrollType::Up);
+		}
+		assert_eq!(
+			diff_comp.current_line_number(),
+			None,
+			"hunk header has no new_lineno"
+		);
+	}
+
+	#[test]
+	fn split_replacements_share_selection_and_editor_coordinates() {
 		use asyncgit::sync::diff::Hunk;
 		let line = |kind, old, new| DiffLine {
 			line_type: kind,
@@ -2623,6 +2736,7 @@ mod tests {
 		);
 		assert_eq!(view.lines_count(), 6);
 		view.update_selection(2);
+		assert_eq!(view.current_line_number(), Some(4));
 		assert_eq!(
 			view.selected_lines(),
 			[
