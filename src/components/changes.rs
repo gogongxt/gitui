@@ -105,14 +105,8 @@ impl ChangesComponent {
 					)?;
 				}
 
-				//TODO: this might be slow in big repos,
-				// in theory we should be able to ask the tree structure
-				// if we are currently on a leaf or a lonely branch that
-				// would mean that after staging the workdir becomes empty
-				if sync::is_workdir_clean(
-					&self.repo.borrow(),
-					self.options.borrow().status_show_untracked(),
-				)? {
+				// Avoid a second full worktree scan on the UI thread.
+				if self.files.file_count() == 1 {
 					self.queue
 						.push(InternalEvent::StatusLastFileMoved);
 				}
