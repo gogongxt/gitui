@@ -167,6 +167,11 @@ pub fn confirm_title_stashpop(
 ) -> String {
 	"Pop".to_string()
 }
+pub fn confirm_title_stashapply(
+	_key_config: &SharedKeyConfig,
+) -> String {
+	"Apply".to_string()
+}
 pub fn confirm_title_merge(
 	_key_config: &SharedKeyConfig,
 	rebase: bool,
@@ -238,6 +243,12 @@ pub fn confirm_msg_stashdrop(
 pub fn confirm_msg_stashpop(_key_config: &SharedKeyConfig) -> String {
 	"The stash will be applied and removed from the stash list. Confirm stash pop?"
         .to_string()
+}
+pub fn confirm_msg_stashapply(
+	_key_config: &SharedKeyConfig,
+) -> String {
+	"The stash will be applied to the working directory. Confirm stash apply?"
+		.to_string()
 }
 pub fn confirm_msg_resethunk(
 	_key_config: &SharedKeyConfig,
@@ -1497,9 +1508,21 @@ pub mod commands {
 		CommandText::new(
 			format!(
 				"Pop [{}]",
-				key_config.get_hint(key_config.keys.enter),
+				key_config.get_hint(key_config.keys.stash_pop),
 			),
 			"pop selected stash",
+			CMD_GROUP_STASHES,
+		)
+	}
+	pub fn stashlist_details_toggle(
+		key_config: &SharedKeyConfig,
+	) -> CommandText {
+		CommandText::new(
+			format!(
+				"Details [{}]",
+				key_config.get_hint(key_config.keys.enter),
+			),
+			"open details of selected stash",
 			CMD_GROUP_STASHES,
 		)
 	}
@@ -1509,7 +1532,7 @@ pub mod commands {
 		CommandText::new(
 			format!(
 				"Inspect [{}]",
-				key_config.get_hint(key_config.keys.stash_open),
+				key_config.get_hint(key_config.keys.move_right),
 			),
 			"open stash commit details (allows to diff files)",
 			CMD_GROUP_STASHES,
