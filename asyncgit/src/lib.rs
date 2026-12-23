@@ -128,6 +128,8 @@ pub enum AsyncGitNotification {
 	TreeFiles,
 	///
 	CommitFilter,
+	///
+	Delta,
 }
 
 /// helper function to calculate the hash of an arbitrary type that implements the `Hash` trait

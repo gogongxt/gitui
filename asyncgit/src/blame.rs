@@ -65,9 +65,12 @@ impl AsyncBlame {
 
 	///
 	pub fn refresh(&self) -> Result<()> {
-		if let Ok(Some(param)) = self.get_last_param() {
-			self.clear_current()?;
-			self.request(param)?;
+		// A refresh must not invalidate the result currently being computed.
+		if !self.is_pending() {
+			if let Some(param) = self.get_last_param()? {
+				self.clear_current()?;
+				self.request(param)?;
+			}
 		}
 		Ok(())
 	}
@@ -151,32 +154,19 @@ impl AsyncBlame {
 			params.commit_id,
 		)?;
 
-		let mut notify = false;
-		{
-			let mut current = arc_current.lock()?;
-			if current.0 == hash {
-				current.1 = Some(file_blame.clone());
-				notify = true;
-			}
+		let mut current = arc_current.lock()?;
+		if current.0 != hash {
+			return Ok(false);
 		}
-
-		{
-			let mut last = arc_last.lock()?;
-			*last = Some(LastResult {
-				result: file_blame,
-				params,
-			});
-		}
-
-		Ok(notify)
+		current.1 = Some(file_blame.clone());
+		*arc_last.lock()? = Some(LastResult {
+			result: file_blame,
+			params,
+		});
+		Ok(true)
 	}
-
 	fn get_last_param(&self) -> Result<Option<BlameParams>> {
-		Ok(self
-			.last
-			.lock()?
-			.clone()
-			.map(|last_result| last_result.params))
+		Ok(self.last.lock()?.as_ref().map(|last| last.params.clone()))
 	}
 
 	fn clear_current(&self) -> Result<()> {

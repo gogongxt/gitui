@@ -438,6 +438,7 @@ impl Status {
 
 		match ev {
 			AsyncGitNotification::Diff => self.update_diff()?,
+			AsyncGitNotification::Delta => self.diff.apply_delta(),
 			AsyncGitNotification::Status => self.update_status()?,
 			AsyncGitNotification::Branches => self.check_remotes(),
 			AsyncGitNotification::Push
@@ -493,7 +494,7 @@ impl Status {
 
 			let diff_params = DiffParams {
 				path: path.clone(),
-				diff_type,
+				diff_type: diff_type.clone(),
 				options: self.options.borrow().diff_options(),
 			};
 
@@ -503,7 +504,8 @@ impl Status {
 				if let Some((params, last)) = self.git_diff.last()? {
 					if params == diff_params {
 						// all params match, so we might need to update
-						self.diff.update(path, is_stage, last);
+						self.diff
+							.update(path, is_stage, last, diff_type);
 					} else {
 						// params changed, we need to request the right diff
 						self.request_diff(
@@ -530,8 +532,9 @@ impl Status {
 		path: String,
 		is_stage: bool,
 	) -> Result<(), anyhow::Error> {
+		let diff_type = diff_params.diff_type.clone();
 		if let Some(diff) = self.git_diff.request(diff_params)? {
-			self.diff.update(path, is_stage, diff);
+			self.diff.update(path, is_stage, diff, diff_type);
 		} else {
 			self.diff.clear(true);
 		}
@@ -804,6 +807,12 @@ impl Component for Status {
 				true,
 				true,
 			));
+
+			out.push(CommandInfo::new(
+				strings::commands::diff_toggle_mode(&self.key_config),
+				true,
+				true,
+			));
 		}
 
 		self.commands_nav(out, force_all);
@@ -952,6 +961,12 @@ impl Component for Status {
 					self.key_config.keys.view_submodules,
 				) {
 					self.queue.push(InternalEvent::ViewSubmodules);
+					Ok(EventState::Consumed)
+				} else if key_match(
+					k,
+					self.key_config.keys.diff_mode_toggle,
+				) {
+					self.diff.toggle_diff_mode();
 					Ok(EventState::Consumed)
 				} else {
 					Ok(EventState::NotConsumed)

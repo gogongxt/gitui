@@ -841,6 +841,18 @@ pub mod commands {
 			CMD_GROUP_DIFF,
 		)
 	}
+	pub fn diff_toggle_mode(
+		key_config: &SharedKeyConfig,
+	) -> CommandText {
+		CommandText::new(
+			format!(
+				"Toggle Diff Mode [{}]",
+				key_config.get_hint(key_config.keys.diff_mode_toggle),
+			),
+			"cycle between unified, side-by-side, delta, and delta side-by-side diff",
+			CMD_GROUP_DIFF,
+		)
+	}
 	pub fn close_fuzzy_finder(
 		key_config: &SharedKeyConfig,
 	) -> CommandText {

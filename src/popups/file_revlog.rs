@@ -149,6 +149,9 @@ impl FileRevlogPopup {
 				AsyncGitNotification::CommitFiles
 				| AsyncGitNotification::Log => self.update()?,
 				AsyncGitNotification::Diff => self.update_diff()?,
+				AsyncGitNotification::Delta => {
+					self.diff.apply_delta();
+				}
 				_ => (),
 			}
 		}
@@ -174,6 +177,7 @@ impl FileRevlogPopup {
 								open_request.file_path.clone(),
 								false,
 								last,
+								diff_params.diff_type,
 							);
 
 							return Ok(());
@@ -573,6 +577,11 @@ impl Component for FileRevlogPopup {
 					self.key_config.keys.page_down,
 				) {
 					self.move_selection(ScrollType::PageDown)?;
+				} else if key_match(
+					key,
+					self.key_config.keys.diff_mode_toggle,
+				) {
+					self.diff.toggle_diff_mode();
 				}
 			}
 
@@ -624,6 +633,11 @@ impl Component for FileRevlogPopup {
 				strings::commands::diff_focus_left(&self.key_config),
 				true,
 				self.diff.focused(),
+			));
+			out.push(CommandInfo::new(
+				strings::commands::diff_toggle_mode(&self.key_config),
+				true,
+				true,
 			));
 		}
 
