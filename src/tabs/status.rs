@@ -390,9 +390,8 @@ impl Status {
 
 	///
 	pub fn update(&mut self) -> Result<()> {
-		let _ = self.git_branch_name.lookup().ok();
-
 		if self.is_visible() {
+			let _ = self.git_branch_name.lookup();
 			let config =
 				self.options.borrow().status_show_untracked();
 

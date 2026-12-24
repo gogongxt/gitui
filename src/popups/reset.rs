@@ -259,7 +259,6 @@ impl Component for ResetPopup {
 
 	fn show(&mut self) -> Result<()> {
 		self.visible = true;
-
-		Ok(())
+		self.update()
 	}
 }

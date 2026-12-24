@@ -79,8 +79,10 @@ impl Options {
 	}
 
 	pub fn set_current_tab(&mut self, tab: usize) {
-		self.data.tab = tab;
-		self.save();
+		if self.data.tab != tab {
+			self.data.tab = tab;
+			self.save();
+		}
 	}
 
 	pub const fn current_tab(&self) -> usize {

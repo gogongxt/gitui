@@ -411,14 +411,18 @@ impl App {
 	pub fn update(&mut self) -> Result<()> {
 		log::trace!("update");
 
-		self.commit_popup.update();
+		if self.commit_popup.is_visible() {
+			self.commit_popup.update();
+		}
 		self.status_tab.update()?;
 		self.revlog.update()?;
 		self.files_tab.update()?;
 		self.stashing_tab.update()?;
 		self.stashlist_tab.update()?;
 		self.reflog_tab.update()?;
-		self.reset_popup.update()?;
+		if self.reset_popup.is_visible() {
+			self.reset_popup.update()?;
+		}
 
 		self.update_commands();
 
@@ -678,7 +682,7 @@ impl App {
 		Ok(())
 	}
 
-	fn update_commands(&mut self) {
+	pub(crate) fn update_commands(&mut self) {
 		if self.help_popup.is_visible() {
 			self.help_popup.set_cmds(self.commands(true));
 		}

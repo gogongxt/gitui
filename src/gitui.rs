@@ -83,24 +83,21 @@ impl Gitui {
 	{
 		let spinner_ticker = tick(SPINNER_INTERVAL);
 		let mut spinner = Spinner::default();
-		let mut first_update = true;
 
-		self.app.update()?;
+		// App::new already called show() on the initial tab, starting its Git jobs.
+		self.app.update_commands();
+		self.draw(terminal)?;
+		spinner.set_state(self.app.any_work_pending());
 
 		loop {
-			let event = if first_update {
-				first_update = false;
-				QueueEvent::Notify
-			} else {
-				select_event(
-					&self.rx_input,
-					&self.rx_git,
-					&self.rx_app,
-					&self.rx_ticker,
-					&self.rx_watcher,
-					&spinner_ticker,
-				)?
-			};
+			let event = select_event(
+				&self.rx_input,
+				&self.rx_git,
+				&self.rx_app,
+				&self.rx_ticker,
+				&self.rx_watcher,
+				&spinner_ticker,
+			)?;
 
 			{
 				if matches!(event, QueueEvent::SpinnerUpdate) {

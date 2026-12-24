@@ -395,6 +395,7 @@ impl CommitPopup {
 
 	#[allow(clippy::too_many_lines)]
 	pub fn open(&mut self, reword: Option<CommitId>) -> Result<()> {
+		self.update();
 		// Cursor position to restore once the textarea is shown.
 		// Set when a saved draft is loaded in the Normal branch below.
 		let mut pending_cursor: Option<(u16, u16)> = None;
