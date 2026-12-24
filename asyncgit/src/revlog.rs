@@ -2,9 +2,9 @@ use crate::{
 	error::Result,
 	graph::{GraphRow, GraphWalker},
 	sync::{
-		gix_repo, repo, CommitId, LogRefs, LogWalker,
-		LogWalkerWithoutFilter, RepoPath, SharedCommitFilterFn,
-		WalkEntry,
+		get_commits_info_from_repo, gix_repo, repo, CommitId,
+		CommitInfo, LogRefs, LogWalker, LogWalkerWithoutFilter,
+		RepoPath, SharedCommitFilterFn, WalkEntry,
 	},
 	AsyncGitNotification, Error,
 };
@@ -40,8 +40,19 @@ pub enum LogScope {
 	Head,
 }
 
+/// A snapshot replacement or an append to the current history.
+pub struct LogBatch {
+	/// Present only on replacement.
+	pub refs: Option<Arc<LogRefs>>,
+	/// IDs in the requested scope.
+	pub commits: Vec<CommitId>,
+	/// First window decoded by the worker, when it matches the new list.
+	pub preview: Vec<CommitInfo>,
+}
+
 #[derive(Default)]
 struct AsyncLogResult {
+	preview: Vec<CommitInfo>,
 	completed_refs: Option<Arc<LogRefs>>,
 	refs: Option<Arc<LogRefs>>,
 	delivered_scope: Option<LogScope>,
@@ -195,11 +206,24 @@ impl AsyncLog {
 		&self,
 		scope: LogScope,
 	) -> Result<(Option<Arc<LogRefs>>, Vec<CommitId>)> {
+		let batch = self.extract_window(scope)?;
+		Ok((batch.refs, batch.commits))
+	}
+
+	/// Take the IDs and their prefetched first window under the same lock.
+	pub fn extract_window(
+		&self,
+		scope: LogScope,
+	) -> Result<LogBatch> {
 		self.partial_extract.store(true, Ordering::Relaxed);
 		let mut current = self.current.lock()?;
 		let mut commits = std::mem::take(&mut current.commits);
 		if current.refs.is_none() {
-			return Ok((None, commits));
+			return Ok(LogBatch {
+				refs: None,
+				commits,
+				preview: Vec::new(),
+			});
 		}
 		let previous = current.delivered_scope.replace(scope);
 		let replace = previous != Some(scope);
@@ -224,7 +248,19 @@ impl AsyncLog {
 			commits
 				.extend(current.entries.iter().map(|entry| entry.0));
 		}
-		Ok((refs, commits))
+		let mut preview = std::mem::take(&mut current.preview);
+		if !preview
+			.iter()
+			.map(|c| &c.id)
+			.eq(commits.iter().take(preview.len()))
+		{
+			preview.clear();
+		}
+		Ok(LogBatch {
+			refs,
+			commits,
+			preview,
+		})
 	}
 
 	///
@@ -244,6 +280,15 @@ impl AsyncLog {
 
 	///
 	pub fn fetch(&self) -> Result<FetchStatus> {
+		self.fetch_with_preview(0, 0)
+	}
+
+	/// Prefetch at most one display window when the history changes.
+	pub fn fetch_with_preview(
+		&self,
+		rows: usize,
+		width: usize,
+	) -> Result<FetchStatus> {
 		let resumed = self.background.swap(false, Ordering::Relaxed);
 		if self.is_pending() {
 			return Ok(FetchStatus::Pending);
@@ -292,6 +337,7 @@ impl AsyncLog {
 						&arc_current,
 						&arc_background,
 						&sender,
+						(rows, width),
 					)
 				},
 				|filter| {
@@ -331,7 +377,7 @@ impl AsyncLog {
 			LogWalker::new(&r, LIMIT_COUNT)?.filter(Some(filter));
 
 		Self::walk_loop(
-			|out| walker.read(out),
+			|out, _| walker.read(out),
 			arc_current,
 			arc_background,
 			sender,
@@ -348,26 +394,45 @@ impl AsyncLog {
 		arc_current: &Arc<Mutex<AsyncLogResult>>,
 		arc_background: &Arc<AtomicBool>,
 		sender: &Sender<AsyncGitNotification>,
+		(rows, width): (usize, usize),
 	) -> Result<()> {
 		// Resolve GIT_DIR and linked worktrees once for both the refs and the walk.
 		let mut repo = gix_repo(repo_path)?;
 		let previous = arc_current.lock()?.completed_refs.clone();
-		let Some(refs) = LogRefs::read_changed(
-			&git2::Repository::open(repo.git_dir())?,
-			previous.as_deref(),
-		)?
+		let objects = git2::Repository::open(repo.git_dir())?;
+		if let Some(workdir) = repo_path.workdir() {
+			objects.set_workdir(workdir, false)?;
+		}
+		let Some(refs) =
+			LogRefs::read_changed(&objects, previous.as_deref())?
 		else {
 			return Ok(());
 		};
 
 		let mut walker = LogWalkerWithoutFilter::from_tips(
 			&mut repo,
+			&objects,
 			LIMIT_COUNT,
 			refs.tips(),
 		)?;
 
+		// Reuse libgit2's parsed objects before releasing the walk's repository.
+		let mut initial = Some(objects);
 		Self::walk_loop(
-			|out| walker.read(out),
+			|out, preview| {
+				let count = walker.read(out)?;
+				if let Some(repo) =
+					initial.take().filter(|_| rows > 0 && count > 0)
+				{
+					let ids: Vec<_> =
+						out.iter().take(rows).map(|e| e.0).collect();
+					*preview = get_commits_info_from_repo(
+						&repo, &ids, width,
+					)
+					.unwrap_or_default();
+				}
+				Ok(count)
+			},
 			arc_current,
 			arc_background,
 			sender,
@@ -381,7 +446,10 @@ impl AsyncLog {
 
 	/// Publish a new ref snapshot and its first batch atomically, including empty histories.
 	fn walk_loop(
-		mut read: impl FnMut(&mut Vec<WalkEntry>) -> Result<usize>,
+		mut read: impl FnMut(
+			&mut Vec<WalkEntry>,
+			&mut Vec<CommitInfo>,
+		) -> Result<usize>,
 		arc_current: &Arc<Mutex<AsyncLogResult>>,
 		arc_background: &Arc<AtomicBool>,
 		sender: &Sender<AsyncGitNotification>,
@@ -398,7 +466,8 @@ impl AsyncLog {
 		}
 		let mut on_head = Vec::with_capacity(LIMIT_COUNT);
 		loop {
-			let done = read(&mut entries)? == 0;
+			let mut preview = Vec::new();
+			let done = read(&mut entries, &mut preview)? == 0;
 			if refs.is_some() {
 				// Children precede parents, so only the unvisited frontier crosses batches.
 				on_head.extend(entries.iter().map(
@@ -413,6 +482,7 @@ impl AsyncLog {
 			}
 			let mut current = arc_current.lock()?;
 			if first && refs.is_some() {
+				current.preview = preview;
 				current.completed_refs = None;
 				current.refs.clone_from(&refs);
 				current.delivered_scope = None;
@@ -489,7 +559,7 @@ mod tests {
 		});
 		let mut batch = 0;
 		AsyncLog::walk_loop(
-			|out| {
+			|out, _| {
 				batch += 1;
 				match batch {
 					1 => out.extend([
@@ -548,8 +618,57 @@ mod tests {
 			&log.current,
 			&log.background,
 			&log.sender,
+			(0, 0),
 		)?;
 		log.extract_batch(super::LogScope::AllRefs)
+	}
+
+	#[test]
+	#[serial]
+	fn preview_is_bounded_and_never_attached_to_a_different_scope(
+	) -> Result<()> {
+		let (dir, repo) = repo_init()?;
+		let root = repo.head()?.peel_to_commit()?;
+		let tree = root.tree()?;
+		let sig = repo.signature()?;
+		let topic = repo.commit(
+			Some("refs/heads/topic"),
+			&sig,
+			&sig,
+			"topic commit",
+			&tree,
+			&[&root],
+		)?;
+		let (tx, _rx) = unbounded();
+		let load = || -> Result<AsyncLog> {
+			let log = AsyncLog::new(
+				RepoPath::Path(dir.path().into()),
+				&tx,
+				None,
+			);
+			AsyncLog::fetch_helper_without_filter(
+				&log.repo,
+				&log.current,
+				&log.background,
+				&tx,
+				(1, 5),
+			)?;
+			Ok(log)
+		};
+		let log = load()?;
+		let all = log.extract_window(LogScope::AllRefs)?;
+		assert_eq!(all.commits, [topic.into(), root.id().into()]);
+		assert_eq!(all.preview.len(), 1);
+		assert_eq!(all.preview[0].id, all.commits[0]);
+		assert_eq!(all.preview[0].message, "topic");
+		assert!(log
+			.extract_window(LogScope::AllRefs)?
+			.preview
+			.is_empty());
+		let head = load()?.extract_window(LogScope::Head)?;
+		assert_eq!(head.commits, [root.id().into()]);
+		assert!(head.preview.is_empty());
+		Ok(())
 	}
 
 	#[test]
@@ -741,6 +860,7 @@ mod tests {
 			&arc_current,
 			&arc_background,
 			&tx_git,
+			(0, 0),
 		);
 
 		assert_eq!(result.unwrap(), ());
@@ -770,6 +890,7 @@ mod tests {
 			&arc_current,
 			&arc_background,
 			&tx_git,
+			(0, 0),
 		);
 
 		std::env::remove_var("GIT_DIR");

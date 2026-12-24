@@ -1,14 +1,11 @@
 use super::{CommitId, SharedCommitFilterFn};
 use crate::error::Result;
 use git2::{Commit, Oid, Repository};
-use gix::{
-	objs::{self, WriteTo},
-	traverse::commit::{topo, Topo},
-};
+use gix::traverse::commit::{topo, Topo};
 use smallvec::SmallVec;
 use std::{
 	cmp::Ordering,
-	collections::{BinaryHeap, HashSet},
+	collections::{BinaryHeap, HashMap, HashSet},
 };
 
 /// One walked commit plus its parents, as decoded by the walk
@@ -124,45 +121,91 @@ impl<'a> LogWalker<'a> {
 	}
 }
 
-// The topo iterator reads raw commits. Present shallow boundaries as roots
-// without changing the stored objects, even when a parent exists via another ref.
-struct WalkObjects<'a> {
-	repo: &'a gix::Repository,
-	shallow: Option<gix::shallow::Commits>,
+#[derive(Default)]
+struct Node {
+	id: CommitId,
+	children: usize,
+	parents: SmallVec<[usize; 2]>,
 }
 
-impl objs::Find for WalkObjects<'_> {
-	fn try_find<'a>(
-		&self,
-		id: &gix::oid,
-		buffer: &'a mut Vec<u8>,
-	) -> std::result::Result<Option<objs::Data<'a>>, objs::find::Error>
-	{
-		if !self.shallow.as_ref().is_some_and(|ids| {
-			ids.binary_search(&id.to_owned()).is_ok()
-		}) {
-			return self.repo.try_find(id, buffer);
-		}
-		let Some(object) = self.repo.try_find_object(id)? else {
-			return Ok(None);
+// Without generation numbers, topo order requires counting every
+// child before emitting the first row. Keep only the edges so the
+// ordering pass never has to reopen a commit on disk.
+struct Unindexed {
+	nodes: Vec<Node>,
+	ready: Vec<usize>,
+}
+
+impl Unindexed {
+	fn new(repo: &Repository, tips: Vec<CommitId>) -> Result<Self> {
+		let mut nodes = Vec::new();
+		let mut indices =
+			HashMap::<_, _, foldhash::fast::RandomState>::default();
+		let mut index = |id, nodes: &mut Vec<Node>| {
+			*indices.entry(id).or_insert_with(|| {
+				nodes.push(Node {
+					id,
+					..Node::default()
+				});
+				nodes.len() - 1
+			})
 		};
-		let object_hash = self.repo.object_hash();
-		let mut commit =
-			objs::CommitRef::from_bytes(&object.data, object_hash)?;
-		commit.parents.clear();
-		buffer.clear();
-		commit.write_to(buffer)?;
-		Ok(Some(objs::Data {
-			kind: object.kind,
-			object_hash,
-			data: buffer,
-		}))
+		for tip in tips {
+			index(tip, &mut nodes);
+		}
+		let tip_count = nodes.len();
+		let mut times = Vec::with_capacity(tip_count);
+		let mut i = 0;
+		while i < nodes.len() {
+			let commit = repo.find_commit(nodes[i].id.into())?;
+			if i < tip_count {
+				times.push(commit.time().seconds());
+			}
+			for parent in commit.parent_ids() {
+				let p = index(parent.into(), &mut nodes);
+				nodes[p].children += 1;
+				nodes[i].parents.push(p);
+			}
+			i += 1;
+		}
+		// Match gix TopoOrder: only the initial tips are time-sorted.
+		// Newly eligible parents go on the stack in commit order.
+		let mut ready: Vec<_> = (0..tip_count)
+			.filter(|&tip| nodes[tip].children == 0)
+			.collect();
+		ready.sort_by_key(|&tip| times[tip]);
+		Ok(Self { nodes, ready })
 	}
+}
+
+impl Iterator for Unindexed {
+	type Item = WalkEntry;
+
+	fn next(&mut self) -> Option<Self::Item> {
+		let i = self.ready.pop()?;
+		let mut parents = SmallVec::new();
+		for p in std::mem::take(&mut self.nodes[i].parents) {
+			let parent = &mut self.nodes[p];
+			parents.push(parent.id);
+			parent.children -= 1;
+			if parent.children == 0 {
+				self.ready.push(p);
+			}
+		}
+		Some((self.nodes[i].id, parents))
+	}
+}
+
+type Indexed<'a> = Topo<&'a gix::Repository, fn(&gix::oid) -> bool>;
+
+enum Walk<'a> {
+	Indexed(Box<Indexed<'a>>),
+	Unindexed(Unindexed),
 }
 
 /// Traverses all supplied tips in topological order, carrying parent IDs for the graph.
 pub struct LogWalkerWithoutFilter<'a> {
-	walk: Topo<WalkObjects<'a>, fn(&gix::oid) -> bool>,
+	walk: Walk<'a>,
 	limit: usize,
 	visited: usize,
 }
@@ -174,29 +217,37 @@ impl<'a> LogWalkerWithoutFilter<'a> {
 		limit: usize,
 	) -> Result<Self> {
 		let head = repo.head()?.peel_to_commit()?.id;
-		Self::from_tips(repo, limit, vec![head.into()])
+		Self::from_tips(
+			repo,
+			&Repository::open(repo.git_dir())?,
+			limit,
+			vec![head.into()],
+		)
 	}
 
 	pub(crate) fn from_tips(
 		repo: &'a mut gix::Repository,
+		objects: &Repository,
 		limit: usize,
 		tips: Vec<CommitId>,
 	) -> Result<Self> {
-		repo.object_cache_size_if_unset(2_usize.pow(14));
-		let shallow = repo
-			.shallow_commits()
-			.map_err(|e| crate::Error::Generic(e.to_string()))?;
-		let graph = if shallow.is_none() {
-			repo.commit_graph_if_enabled().ok().flatten()
-		} else {
+		let graph = if repo.is_shallow() {
 			None
+		} else {
+			repo.commit_graph_if_enabled().ok().flatten()
 		};
-		let walk = topo::Builder::new(WalkObjects { repo, shallow })
-			.with_tips(tips)
-			.sorting(topo::Sorting::TopoOrder)
-			.with_commit_graph(graph)
-			.build()
-			.map_err(|e| crate::Error::Generic(e.to_string()))?;
+		let walk = if let Some(graph) = graph {
+			repo.object_cache_size_if_unset(2 * 1024 * 1024);
+			let walk = topo::Builder::new(&*repo)
+				.with_tips(tips)
+				.sorting(topo::Sorting::TopoOrder)
+				.with_commit_graph(Some(graph))
+				.build()
+				.map_err(|e| crate::Error::Generic(e.to_string()))?;
+			Walk::Indexed(Box::new(walk))
+		} else {
+			Walk::Unindexed(Unindexed::new(objects, tips)?)
+		};
 		Ok(Self {
 			walk,
 			limit,
@@ -214,17 +265,27 @@ impl<'a> LogWalkerWithoutFilter<'a> {
 		&mut self,
 		out: &mut Vec<WalkEntry>,
 	) -> Result<usize> {
-		let mut count = 0_usize;
-
-		for item in self.walk.by_ref().take(self.limit) {
-			let info = item
-				.map_err(|e| crate::Error::Generic(e.to_string()))?;
-			out.push((
-				info.id.into(),
-				info.parent_ids.into_iter().map(Into::into).collect(),
-			));
-			count += 1;
+		let before = out.len();
+		match &mut self.walk {
+			Walk::Unindexed(walk) => {
+				out.extend(walk.take(self.limit));
+			}
+			Walk::Indexed(walk) => {
+				for item in walk.take(self.limit) {
+					let info = item.map_err(|e| {
+						crate::Error::Generic(e.to_string())
+					})?;
+					out.push((
+						info.id.into(),
+						info.parent_ids
+							.into_iter()
+							.map(Into::into)
+							.collect(),
+					));
+				}
+			}
 		}
+		let count = out.len() - before;
 		self.visited += count;
 
 		Ok(count)
@@ -310,6 +371,58 @@ mod tests {
 	}
 
 	#[test]
+	fn unindexed_matches_topo_order_across_merge_batches(
+	) -> Result<()> {
+		let (dir, objects) = crate::sync::tests::repo_init()?;
+		let root = objects.head()?.peel_to_commit()?;
+		let tree = root.tree()?;
+		let commit = |name, time, parents: &[&Commit<'_>]| {
+			let sig = git2::Signature::new(
+				"name",
+				"email",
+				&git2::Time::new(time, 0),
+			)?;
+			let oid = objects
+				.commit(None, &sig, &sig, name, &tree, parents)?;
+			objects.find_commit(oid)
+		};
+		let left = commit("left", 40, &[&root])?;
+		let right = commit("right", 50, &[&root])?;
+		let side = commit("side", 60, &[&root])?;
+		let merge = commit("merge", 30, &[&left, &right, &side])?;
+		let topic = commit("unmerged", 20, &[&right])?;
+		let tips: Vec<CommitId> = [&topic, &root, &merge, &left]
+			.into_iter()
+			.map(|c| c.id().into())
+			.collect();
+		let mut repo = gix_repo(&RepoPath::Path(dir.path().into()))?;
+		let expected: Vec<WalkEntry> = topo::Builder::new(&repo)
+			.with_tips(tips.iter().copied())
+			.sorting(topo::Sorting::TopoOrder)
+			.build()
+			.expect("reference walk")
+			.map(|item| {
+				let info = item.expect("commit");
+				(
+					info.id.into(),
+					info.parent_ids
+						.into_iter()
+						.map(Into::into)
+						.collect(),
+				)
+			})
+			.collect();
+		let mut walker = LogWalkerWithoutFilter::from_tips(
+			&mut repo, &objects, 2, tips,
+		)?;
+		let mut actual = Vec::new();
+		while walker.read(&mut actual)? != 0 {}
+		assert_eq!(walker.visited(), 6);
+		assert_eq!(actual, expected);
+		Ok(())
+	}
+
+	#[test]
 	fn shallow_boundary_is_a_root_even_with_a_reachable_parent(
 	) -> Result<()> {
 		let (dir, repo) = repo_init_empty()?;
@@ -321,8 +434,10 @@ mod tests {
 			format!("{boundary}\n"),
 		)?;
 		let mut repo = gix_repo(&RepoPath::Path(dir.path().into()))?;
+		let objects = Repository::open(repo.git_dir())?;
 		let mut walker = LogWalkerWithoutFilter::from_tips(
 			&mut repo,
+			&objects,
 			1,
 			vec![tip, root],
 		)?;

@@ -111,20 +111,24 @@ impl Revlog {
 	///
 	pub fn update(&mut self) -> Result<()> {
 		if self.is_visible() {
-			self.git_log.fetch()?;
+			let (rows, width) = self.list.window_size();
+			self.git_log.fetch_with_preview(rows, width)?;
 			let scope = if self.list.is_graph_visible() {
 				LogScope::AllRefs
 			} else {
 				LogScope::Head
 			};
-			let (refs, commits) =
-				self.git_log.extract_batch(scope)?;
-			if let Some(refs) = refs {
+			let batch = self.git_log.extract_window(scope)?;
+			if let Some(refs) = batch.refs {
 				self.cancel_search();
 				self.search = LogSearch::Off;
-				self.list.replace_log(refs, commits);
+				self.list.replace_log(
+					refs,
+					batch.commits,
+					batch.preview,
+				);
 			} else {
-				self.list.refresh_extend_data(commits);
+				self.list.refresh_extend_data(batch.commits);
 			}
 
 			if self.list.is_graph_visible()

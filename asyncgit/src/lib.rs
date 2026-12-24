@@ -81,7 +81,7 @@ pub use crate::{
 	push_tags::{AsyncPushTags, PushTagsRequest},
 	reflog::AsyncReflog,
 	remote_progress::{RemoteProgress, RemoteProgressState},
-	revlog::{AsyncLog, FetchStatus, LogScope},
+	revlog::{AsyncLog, FetchStatus, LogBatch, LogScope},
 	status::{AsyncStatus, StatusParams},
 	sync::{
 		diff::{DiffLine, DiffLineType, FileDiff},

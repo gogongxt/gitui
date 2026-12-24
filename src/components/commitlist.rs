@@ -36,6 +36,7 @@ use unicode_width::UnicodeWidthStr;
 
 const ELEMENTS_PER_LINE: usize = 9;
 const MIN_SCROLL_MARGIN: usize = 64;
+const WINDOW_MARGINS: usize = 4;
 
 const GRAPH_COLORS: &[Color] = &[
 	Color::Blue,
@@ -137,10 +138,11 @@ impl CommitList {
 		&mut self,
 		refs: Arc<LogRefs>,
 		commits: Vec<CommitId>,
+		preview: Vec<asyncgit::sync::CommitInfo>,
 	) {
 		let previous = self.selected_entry().map(|e| e.id);
 		self.refs = refs;
-		self.items.clear();
+		self.items.set_items(0, preview);
 		self.commits = commits.into_iter().collect();
 		self.selection = previous
 			.and_then(|id| self.commits.get_index_of(&id))
@@ -800,13 +802,23 @@ impl CommitList {
 		self.selection.saturating_sub(self.items.index_offset())
 	}
 
+	pub fn window_size(&self) -> (usize, usize) {
+		// A restored Log tab starts its first fetch before the first draw.
+		let (width, height) = self
+			.current_size()
+			.or_else(|| crossterm::terminal::size().ok())
+			.unwrap_or((100, 0));
+		let margin = usize::from(height).max(MIN_SCROLL_MARGIN);
+		(margin * WINDOW_MARGINS, width.into())
+	}
+
 	fn fetch_commits(&mut self) {
 		let count = self.commits.len();
 		if count == 0 {
 			return;
 		}
-		let (width, height) = self.current_size().unwrap_or((100, 0));
-		let margin = usize::from(height).max(MIN_SCROLL_MARGIN);
+		let (size, width) = self.window_size();
+		let margin = size / WINDOW_MARGINS;
 		let selection = self.selection().min(count - 1);
 		let loaded = self.items.index_offset();
 		// List replacements clear the batch; appended IDs cannot move earlier rows.
@@ -816,7 +828,6 @@ impl CommitList {
 		{
 			return;
 		}
-		let size = margin * 4;
 		let start = selection
 			.saturating_sub(size / 2)
 			.min(count.saturating_sub(size));
@@ -827,11 +838,9 @@ impl CommitList {
 			.take(size)
 			.copied()
 			.collect_vec();
-		if let Ok(commits) = sync::get_commits_info(
-			&self.repo.borrow(),
-			&ids,
-			width.into(),
-		) {
+		if let Ok(commits) =
+			sync::get_commits_info(&self.repo.borrow(), &ids, width)
+		{
 			self.items.set_items(start, commits);
 		}
 	}

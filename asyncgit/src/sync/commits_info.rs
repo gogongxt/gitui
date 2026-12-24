@@ -144,7 +144,18 @@ pub fn get_commits_info(
 ) -> Result<Vec<CommitInfo>> {
 	scope_time!("get_commits_info");
 
-	let repo = repo(repo_path)?;
+	get_commits_info_from_repo(
+		&repo(repo_path)?,
+		ids,
+		message_length_limit,
+	)
+}
+
+pub fn get_commits_info_from_repo(
+	repo: &git2::Repository,
+	ids: &[CommitId],
+	message_length_limit: usize,
+) -> Result<Vec<CommitInfo>> {
 	let mailmap = repo.mailmap()?;
 
 	ids.iter()
