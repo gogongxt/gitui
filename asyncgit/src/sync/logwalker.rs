@@ -1,3 +1,6 @@
+mod cache;
+
+use self::cache::Cache;
 use super::{CommitId, SharedCommitFilterFn};
 use crate::error::Result;
 use git2::{Commit, Repository};
@@ -137,10 +140,19 @@ struct Unindexed {
 }
 
 impl Unindexed {
-	fn new(repo: &Repository, tips: Vec<CommitId>) -> Result<Self> {
-		let mut nodes = Vec::new();
-		let mut indices =
-			HashMap::<_, _, foldhash::fast::RandomState>::default();
+	fn new(
+		repo: &Repository,
+		tips: Vec<CommitId>,
+		cache: Option<&Cache>,
+	) -> Result<Self> {
+		let mut cached =
+			cache.and_then(Cache::load).unwrap_or_default();
+		let mut dirty = false;
+		let mut nodes = Vec::with_capacity(cached.len());
+		let mut indices = HashMap::with_capacity_and_hasher(
+			cached.len(),
+			foldhash::fast::RandomState::default(),
+		);
 		let mut index = |id, nodes: &mut Vec<Node>| {
 			*indices.entry(id).or_insert_with(|| {
 				nodes.push(Node {
@@ -157,16 +169,34 @@ impl Unindexed {
 		let mut times = Vec::with_capacity(tip_count);
 		let mut i = 0;
 		while i < nodes.len() {
-			let commit = repo.find_commit(nodes[i].id.into())?;
-			if i < tip_count {
-				times.push(commit.time().seconds());
-			}
-			for parent in commit.parent_ids() {
-				let p = index(parent.into(), &mut nodes);
+			let id = nodes[i].id;
+			let known = cached.remove(&id);
+			dirty |= known.is_none();
+			let parents = if let Some(parents) =
+				known.filter(|_| i >= tip_count)
+			{
+				parents
+			} else {
+				let commit = repo.find_commit(id.into())?;
+				if i < tip_count {
+					times.push(commit.time().seconds());
+				}
+				commit.parent_ids().map(CommitId::from).collect()
+			};
+			for parent in parents {
+				let p = index(parent, &mut nodes);
 				nodes[p].children += 1;
 				nodes[i].parents.push(p);
 			}
 			i += 1;
+		}
+		dirty |= !cached.is_empty();
+		drop(cached);
+		drop(indices);
+		if let Some(cache) = cache.filter(|_| dirty) {
+			if let Err(err) = cache.save(&nodes) {
+				log::debug!("Cannot save Log parent cache: {err}");
+			}
 		}
 		// Match gix TopoOrder: only the initial tips are time-sorted.
 		// Newly eligible parents go on the stack in commit order.
@@ -231,7 +261,8 @@ impl<'a> LogWalkerWithoutFilter<'a> {
 		limit: usize,
 		tips: Vec<CommitId>,
 	) -> Result<Self> {
-		let graph = if repo.is_shallow() {
+		let shallow = repo.is_shallow();
+		let graph = if shallow {
 			None
 		} else {
 			repo.commit_graph_if_enabled().ok().flatten()
@@ -246,7 +277,13 @@ impl<'a> LogWalkerWithoutFilter<'a> {
 				.map_err(|e| crate::Error::Generic(e.to_string()))?;
 			Walk::Indexed(Box::new(walk))
 		} else {
-			Walk::Unindexed(Unindexed::new(objects, tips)?)
+			let cache =
+				if shallow { None } else { Cache::open(objects) };
+			Walk::Unindexed(Unindexed::new(
+				objects,
+				tips,
+				cache.as_ref(),
+			)?)
 		};
 		Ok(Self {
 			walk,

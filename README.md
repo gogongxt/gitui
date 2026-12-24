@@ -29,6 +29,8 @@ This fork builds on [GitUI](https://github.com/gitui-org/gitui) and the [streami
 - `Enter` shows commit details and total line changes beside the file count. In a **Diff**, `Alt+p` cycles the display layout instead. `delta` is optional.
 - `6` opens the HEAD reflog. Use `.` to see the available commands and your configured shortcuts.
 
+Log uses Git's commit-graph index when available. For larger histories without one, GitUI caches commit IDs and parent links under `gitui/log` in the OS cache directory (`$XDG_CACHE_HOME/gitui/log` or `~/.cache/gitui/log` on Linux). It still reads current refs on every launch. The cache contains no commit messages, author names or file contents. It's safe to delete; set `GITUI_LOG_CACHE=0` to disable both reads and writes. Shallow and grafted histories bypass this cache.
+
 See the [changelog](CHANGELOG.md) for fork changes. The installation and project information below also covers upstream GitUI.
 
 ![](demo.gif)
