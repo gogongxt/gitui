@@ -549,11 +549,18 @@ impl CommitList {
 		}
 		txt.push(splitter);
 
-		// commit msg
-		txt.push(Span::styled(
-			format!("{:message_width$}", e.msg),
-			style_msg,
-		));
+		txt.push(Span::styled(e.msg.as_ref(), style_msg));
+		// Only the selected row has a background to fill. Terminal cells,
+		// not Unicode scalar values, determine how far it extends.
+		if selected {
+			let padding = message_width.saturating_sub(e.msg.width());
+			if padding > 0 {
+				txt.push(Span::styled(
+					" ".repeat(padding),
+					style_msg,
+				));
+			}
+		}
 		Line::from(txt)
 	}
 
@@ -1083,6 +1090,30 @@ mod tests {
 				"abcdef0", "<1m", "ago", "小林", "{main}", "<v1>",
 				"subject"
 			]
+		);
+	}
+
+	#[test]
+	fn only_the_selected_subject_fills_the_row_in_terminal_cells() {
+		let list = CommitList::default();
+		let entry = LogEntry {
+			time: Local::now(),
+			author: "小林".into(),
+			msg: "组合 e\u{301} 👩‍💻".into(),
+			hash_short: "abcdef0".into(),
+			id: CommitId::default(),
+			graph: None,
+		};
+		let graph = GraphLayout::new(entry.graph.iter(), true, 80);
+		let render = |selected| {
+			list.get_entry_to_add(
+				&entry, selected, 80, entry.time, None, &graph,
+			)
+		};
+		assert_eq!(render(true).width(), 80);
+		assert_eq!(
+			render(false).to_string(),
+			render(true).to_string().trim_end()
 		);
 	}
 
