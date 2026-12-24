@@ -17,7 +17,8 @@ use anyhow::Result;
 use asyncgit::{
 	cached,
 	sync::{
-		self, status::StatusType, RepoPath, RepoPathRef, RepoState,
+		self, diff::DiffOptions, status::StatusType, RepoPath,
+		RepoPathRef, RepoState,
 	},
 	sync::{BranchCompare, CommitId},
 	AsyncDiff, AsyncGitNotification, AsyncLineStats, AsyncStatus,
@@ -78,6 +79,7 @@ pub struct Status {
 	/// background `(+.. -..)` line-count computation; never blocks
 	/// the UI thread. See [`AsyncLineStats`].
 	git_line_stats: AsyncLineStats,
+	requested_stats: Option<DiffOptions>,
 	git_branch_state: Option<BranchCompare>,
 	line_stats: LineStats,
 	git_branch_name: cached::BranchName,
@@ -208,6 +210,7 @@ impl Status {
 			git_action_executed: false,
 			git_branch_state: None,
 			line_stats: LineStats::default(),
+			requested_stats: None,
 			git_branch_name: cached::BranchName::new(
 				env.repo.clone(),
 			),
@@ -405,8 +408,8 @@ impl Status {
 				config,
 			))?;
 
-			self.git_line_stats
-				.fetch(self.options.borrow().diff_options())?;
+			self.requested_stats =
+				Some(self.options.borrow().diff_options());
 			self.git_state = sync::repo_state(&self.repo.borrow())
 				.unwrap_or(RepoState::Clean);
 
@@ -472,11 +475,23 @@ impl Status {
 	}
 
 	fn update_status(&mut self) -> Result<()> {
+		// Check readiness before reading either snapshot: a worker may finish during the reads.
+		let ready = !self.git_status_stage.is_pending()
+			&& !self.git_status_workdir.is_pending();
 		let stage_status = self.git_status_stage.last()?;
 		self.index.set_items(&stage_status.items)?;
 
 		let workdir_status = self.git_status_workdir.last()?;
 		self.index_wd.set_items(&workdir_status.items)?;
+		if ready {
+			if let Some(options) = self.requested_stats.take() {
+				self.git_line_stats.fetch_for_status(
+					options,
+					&stage_status.items,
+					&workdir_status.items,
+				)?;
+			}
+		}
 
 		self.update_diff()?;
 

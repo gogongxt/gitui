@@ -209,11 +209,23 @@ pub fn get_unstaged_line_stats(
 ) -> Result<(usize, usize)> {
 	scope_time!("get_unstaged_line_stats");
 
+	unstaged_stats_for_paths(repo_path, options, &[])
+}
+
+pub(crate) fn unstaged_stats_for_paths(
+	repo_path: &RepoPath,
+	options: Option<DiffOptions>,
+	paths: &[String],
+) -> Result<(usize, usize)> {
 	let repo = repo(repo_path)?;
-	let diff = repo.diff_index_to_workdir(
-		None,
-		Some(&mut diff_options(options)),
-	)?;
+	let mut opts = diff_options(options);
+	if !paths.is_empty() {
+		opts.disable_pathspec_match(true);
+		for path in paths {
+			opts.pathspec(path);
+		}
+	}
+	let diff = repo.diff_index_to_workdir(None, Some(&mut opts))?;
 	diff_line_stats(&diff)
 }
 
