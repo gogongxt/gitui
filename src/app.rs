@@ -479,6 +479,7 @@ impl App {
 	pub fn any_work_pending(&self) -> bool {
 		self.status_tab.anything_pending()
 			|| self.revlog.any_work_pending()
+			|| self.select_branch_popup.is_loading()
 			|| self.reflog_tab.any_work_pending()
 			|| self.stashing_tab.anything_pending()
 			|| self.files_tab.anything_pending()

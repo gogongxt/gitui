@@ -14,6 +14,7 @@ use crate::{
 };
 use anyhow::Result;
 use asyncgit::{
+	asyncjob::AsyncSingleJob,
 	sync::{
 		self,
 		branch::{
@@ -24,7 +25,7 @@ use asyncgit::{
 		status::StatusType,
 		BranchInfo, BranchType, CommitId, RepoPathRef, RepoState,
 	},
-	AsyncGitNotification,
+	AsyncBranchesJob, AsyncGitNotification,
 };
 use crossterm::event::{Event, KeyEvent};
 use ratatui::{
@@ -45,6 +46,8 @@ use super::InspectCommitOpen;
 pub struct BranchListPopup {
 	repo: RepoPathRef,
 	branches: Vec<BranchInfo>,
+	remote_jobs: AsyncSingleJob<AsyncBranchesJob>,
+	remote_request: Option<AsyncBranchesJob>,
 	local: bool,
 	has_remotes: bool,
 	visible: bool,
@@ -95,7 +98,16 @@ impl DrawableComponent for BranchListPopup {
 				.split(area);
 
 			self.draw_tabs(f, chunks[0]);
-			self.draw_list(f, chunks[1])?;
+			if self.is_loading() {
+				f.render_widget(
+					Paragraph::new(strings::loading_text(
+						&self.key_config,
+					)),
+					chunks[1],
+				);
+			} else {
+				self.draw_list(f, chunks[1])?;
+			}
 		}
 
 		Ok(())
@@ -126,7 +138,8 @@ impl Component for BranchListPopup {
 		}
 
 		if let Event::Key(e) = ev {
-			if self.move_event(e)?.is_consumed() {
+			if self.move_event(e)?.is_consumed() || self.is_loading()
+			{
 				return Ok(EventState::Consumed);
 			}
 
@@ -228,6 +241,7 @@ impl Component for BranchListPopup {
 	}
 
 	fn hide(&mut self) {
+		self.cancel_remote();
 		self.visible = false;
 	}
 
@@ -242,6 +256,8 @@ impl BranchListPopup {
 	pub fn new(env: &Environment) -> Self {
 		Self {
 			branches: Vec::new(),
+			remote_jobs: AsyncSingleJob::new(env.sender_git.clone()),
+			remote_request: None,
 			local: true,
 			has_remotes: false,
 			visible: false,
@@ -310,38 +326,69 @@ impl BranchListPopup {
 		Ok(())
 	}
 
-	/// fetch list of branches
+	pub const fn is_loading(&self) -> bool {
+		self.remote_request.is_some()
+	}
+
+	fn cancel_remote(&mut self) {
+		self.remote_request = None;
+		self.remote_jobs.cancel();
+	}
+
 	pub fn update_branches(&mut self) -> Result<()> {
-		if self.is_visible() {
+		if !self.is_visible() {
+			return Ok(());
+		}
+		self.cancel_remote();
+		if self.local {
 			self.branches =
-				get_branches_info(&self.repo.borrow(), self.local)?;
-			self.has_remotes = if self.local {
-				sync::branch::has_remote_branches(&self.repo.borrow())
-					.unwrap_or(false)
-			} else {
-				!self.branches.is_empty()
-			};
-			//remove remote branch called `HEAD`
-			if !self.local {
-				self.branches
-					.iter()
-					.position(|b| b.name.ends_with("/HEAD"))
-					.map(|idx| self.branches.remove(idx));
-			}
+				get_branches_info(&self.repo.borrow(), true)?;
+			self.has_remotes = sync::branch::has_remote_branches(
+				&self.repo.borrow(),
+			)
+			.unwrap_or(false);
 			self.set_selection(self.selection)?;
+		} else {
+			self.branches.clear();
+			let request = AsyncBranchesJob::new(
+				self.repo.borrow().clone(),
+				false,
+			);
+			self.remote_jobs.spawn(request.clone());
+			self.remote_request = Some(request);
 		}
 		Ok(())
 	}
 
-	///
 	pub fn update_git(
 		&mut self,
 		ev: AsyncGitNotification,
 	) -> Result<()> {
-		if self.is_visible() && ev == AsyncGitNotification::Push {
+		if ev == AsyncGitNotification::Push {
 			self.update_branches()?;
+		} else if ev == AsyncGitNotification::Branches {
+			// Notifications from a closed or superseded request can arrive late.
+			self.remote_jobs.take_last();
+			if let Some(result) = self
+				.remote_request
+				.as_ref()
+				.and_then(AsyncBranchesJob::result)
+			{
+				self.remote_request = None;
+				match result {
+					Ok(mut branches) => {
+						self.has_remotes = !branches.is_empty();
+						branches
+							.retain(|b| !b.name.ends_with("/HEAD"));
+						self.branches = branches;
+						self.set_selection(self.selection)?;
+					}
+					Err(e) => self.queue.push(
+						InternalEvent::ShowErrorMsg(e.to_string()),
+					),
+				}
+			}
 		}
-
 		Ok(())
 	}
 
@@ -414,15 +461,9 @@ impl BranchListPopup {
 
 	fn selection_is_cur_branch(&self) -> bool {
 		self.branches
-			.iter()
-			.enumerate()
-			.filter(|(index, b)| {
-				b.local_details().is_some_and(|details| {
-					details.is_head
-						&& *index == self.selection as usize
-				})
-			})
-			.count() > 0
+			.get(usize::from(self.selection))
+			.and_then(BranchInfo::local_details)
+			.is_some_and(|details| details.is_head)
 	}
 
 	// top commit of selected branch
@@ -790,5 +831,47 @@ impl BranchListPopup {
 			true,
 			self.has_remotes,
 		));
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use std::time::Duration;
+
+	#[test]
+	fn late_remote_list_cannot_replace_the_local_tab() -> Result<()> {
+		let (dir, repo) = git2_testing::repo_init();
+		let tip = repo.head()?.peel_to_commit()?.id();
+		repo.reference(
+			"refs/remotes/origin/topic",
+			tip,
+			false,
+			"test",
+		)?;
+		let mut env = Environment::test_env();
+		env.repo.replace(dir.path().to_owned().into());
+		let (tx, rx) = crossbeam_channel::unbounded();
+		env.sender_git = tx;
+		let mut popup = BranchListPopup::new(&env);
+		popup.open()?;
+		popup.local = false;
+		popup.update_branches()?;
+		assert!(popup.is_loading());
+		assert!(!popup.valid_selection());
+		let late = rx.recv_timeout(Duration::from_secs(5))?;
+		popup.local = true;
+		popup.update_branches()?;
+		popup.update_git(late)?;
+		assert!(!popup.is_loading());
+		assert!(popup.selection_is_cur_branch());
+
+		popup.local = false;
+		popup.update_branches()?;
+		popup.update_git(rx.recv_timeout(Duration::from_secs(5))?)?;
+		assert!(!popup.is_loading());
+		assert_eq!(popup.branches.len(), 1);
+		assert_eq!(popup.branches[0].name, "origin/topic");
+		Ok(())
 	}
 }

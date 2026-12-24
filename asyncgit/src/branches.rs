@@ -6,44 +6,27 @@ use crate::{
 };
 use std::sync::{Arc, Mutex};
 
-enum JobState {
-	Request {
-		local_branches: bool,
-		repo: RepoPath,
-	},
-	Response(Result<Vec<BranchInfo>>),
-}
+type Response = Result<Vec<BranchInfo>>;
 
-///
+/// A branch enumeration and its single-use result.
 #[derive(Clone, Default)]
 pub struct AsyncBranchesJob {
-	state: Arc<Mutex<Option<JobState>>>,
+	request: Option<(RepoPath, bool)>,
+	response: Arc<Mutex<Option<Response>>>,
 }
 
-///
 impl AsyncBranchesJob {
 	///
 	pub fn new(repo: RepoPath, local_branches: bool) -> Self {
 		Self {
-			state: Arc::new(Mutex::new(Some(JobState::Request {
-				repo,
-				local_branches,
-			}))),
+			request: Some((repo, local_branches)),
+			response: Arc::default(),
 		}
 	}
 
-	///
+	/// Polling an unfinished job must not consume its request.
 	pub fn result(&self) -> Option<Result<Vec<BranchInfo>>> {
-		if let Ok(mut state) = self.state.lock() {
-			if let Some(state) = state.take() {
-				return match state {
-					JobState::Request { .. } => None,
-					JobState::Response(result) => Some(result),
-				};
-			}
-		}
-
-		None
+		self.response.lock().ok()?.take()
 	}
 }
 
@@ -55,23 +38,10 @@ impl AsyncJob for AsyncBranchesJob {
 		&mut self,
 		_params: RunParams<Self::Notification, Self::Progress>,
 	) -> Result<Self::Notification> {
-		if let Ok(mut state) = self.state.lock() {
-			*state = state.take().map(|state| match state {
-				JobState::Request {
-					local_branches,
-					repo,
-				} => {
-					let branches =
-						get_branches_info(&repo, local_branches);
-
-					JobState::Response(branches)
-				}
-				JobState::Response(result) => {
-					JobState::Response(result)
-				}
-			});
+		if let Some((repo, local)) = self.request.take() {
+			let result = get_branches_info(&repo, local);
+			*self.response.lock()? = Some(result);
 		}
-
 		Ok(AsyncGitNotification::Branches)
 	}
 }
