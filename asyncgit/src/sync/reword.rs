@@ -16,30 +16,36 @@ pub fn reword(
 	message: &str,
 ) -> Result<CommitId> {
 	let repo = repo(repo_path)?;
+	let head = get_head_repo(&repo)?;
+	if head != commit
+		&& !repo.graph_descendant_of(head.into(), commit.into())?
+	{
+		return Err(Error::Generic(
+			"Cannot reword a commit outside the current branch"
+				.into(),
+		));
+	}
 	let config = repo.config()?;
 
 	let sign = config.get_bool("commit.gpgsign").unwrap_or(false);
 
-	if sign {
-		let head = get_head_repo(&repo)?;
-		if head == commit {
-			// HACK: we undo the last commit and create a new one
-			use crate::sync::utils::undo_last_commit;
+	if sign && head == commit {
+		// HACK: we undo the last commit and create a new one
+		use crate::sync::utils::undo_last_commit;
 
-			// Check if there are any staged changes
-			let parent = repo.find_commit(head.into())?;
-			let tree = parent.tree()?;
-			if repo
-				.diff_tree_to_index(Some(&tree), None, None)?
-				.deltas()
-				.len() == 0
-			{
-				undo_last_commit(repo_path)?;
-				return super::commit(repo_path, message);
-			}
-
-			return Err(Error::SignRewordLastCommitStaged);
+		// Check if there are any staged changes
+		let parent = repo.find_commit(head.into())?;
+		let tree = parent.tree()?;
+		if repo
+			.diff_tree_to_index(Some(&tree), None, None)?
+			.deltas()
+			.len() == 0
+		{
+			undo_last_commit(repo_path)?;
+			return super::commit(repo_path, message);
 		}
+
+		return Err(Error::SignRewordLastCommitStaged);
 	}
 
 	let cur_branch_ref = get_head_refname(&repo)?;
@@ -246,6 +252,33 @@ mod tests {
 		tests::{repo_init_empty, write_commit_file},
 	};
 	use pretty_assertions::assert_eq;
+
+	#[test]
+	fn reword_rejects_an_unmerged_commit_before_rebasing(
+	) -> Result<()> {
+		let (dir, repo) = repo_init_empty()?;
+		let root = write_commit_file(&repo, "foo", "a", "root");
+		let current = write_commit_file(&repo, "foo", "b", "current");
+		let parent = repo.find_commit(root.into())?;
+		let sig = repo.signature()?;
+		let other = repo.commit(
+			Some("refs/heads/topic"),
+			&sig,
+			&sig,
+			"side",
+			&parent.tree()?,
+			&[&parent],
+		)?;
+		let path = RepoPath::Path(dir.path().to_owned());
+		let err = reword(&path, other.into(), "changed")
+			.expect_err("not an ancestor of HEAD");
+		assert!(err
+			.to_string()
+			.contains("outside the current branch"));
+		assert_eq!(get_head_repo(&repo)?, current);
+		assert_eq!(repo.state(), git2::RepositoryState::Clean);
+		Ok(())
+	}
 
 	#[test]
 	fn test_reword() {
