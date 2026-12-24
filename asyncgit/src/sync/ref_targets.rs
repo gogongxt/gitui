@@ -1,10 +1,23 @@
 use crate::error::Result;
 use git2::{Oid, Reference, Repository};
 use rayon::prelude::*;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path, sync::LazyLock};
 
+type Target = (Box<[u8]>, Oid);
 type Targets = BTreeMap<Box<[u8]>, Oid>;
 const PARALLEL_THRESHOLD: usize = 256;
+
+// Network reads can block all four application workers. Share one
+// bounded I/O pool between Log and the remote branch list.
+const IO_THREADS: usize = 12;
+static READERS: LazyLock<Option<rayon::ThreadPool>> =
+	LazyLock::new(|| {
+		rayon::ThreadPoolBuilder::new()
+			.num_threads(IO_THREADS)
+			.thread_name(|i| format!("gitui-ref-{i}"))
+			.build()
+			.ok()
+	});
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scope {
@@ -37,7 +50,7 @@ impl Scope {
 		Ok(iter.flatten().filter_map(|r| self.resolve(&r)).collect())
 	}
 
-	fn resolve(self, r: &Reference<'_>) -> Option<(Box<[u8]>, Oid)> {
+	fn resolve(self, r: &Reference<'_>) -> Option<Target> {
 		let name =
 			r.name_bytes().strip_prefix(self.prefix().as_bytes())?;
 		if self == Self::Log
@@ -89,51 +102,82 @@ impl Scope {
 				);
 			}
 		}
-		let workers = rayon::current_num_threads().min(8);
-		let batches: Option<Vec<_>> = names
-			.par_chunks(names.len().div_ceil(workers))
-			.map(|chunk| {
-				let reader = Repository::open(dir).ok()?;
-				let mut batch = Vec::with_capacity(chunk.len());
-				for name in chunk {
-					let r = reader.find_reference(name).ok()?;
-					if let Some(target) = self.resolve(&r) {
-						batch.push(target);
-					}
-				}
-				Some(batch)
-			})
-			.collect();
+		let chunk_size = names.len().div_ceil(IO_THREADS).max(64);
+		let batches: Option<Vec<_>> =
+			READERS.as_ref()?.install(|| {
+				names
+					.par_chunks(chunk_size)
+					.map(|chunk| self.read_chunk(dir, chunk))
+					.collect()
+			});
 		targets.extend(batches?.into_iter().flatten());
 		Some(targets)
 	}
+
+	fn read_chunk(
+		self,
+		dir: &Path,
+		names: &[String],
+	) -> Option<Vec<Target>> {
+		let reader = Repository::open(dir).ok()?;
+		let mut batch = Vec::with_capacity(names.len());
+		for name in names {
+			let r = reader.find_reference(name).ok()?;
+			if let Some(target) = self.resolve(&r) {
+				batch.push(target);
+			}
+		}
+		Some(batch)
+	}
+}
+
+fn loose_names(dir: &Path, prefix: &str) -> Option<Vec<String>> {
+	let mut pending = vec![prefix.to_owned()];
+	let mut names = Vec::new();
+	while !pending.is_empty() {
+		let list = |base: &String| list_dir(dir, base);
+		let batches: Option<Vec<_>> = if pending.len() < IO_THREADS {
+			pending.iter().map(list).collect()
+		} else {
+			READERS
+				.as_ref()?
+				.install(|| pending.par_iter().map(list).collect())
+		};
+		pending.clear();
+		for (subdirs, files) in batches? {
+			pending.extend(subdirs);
+			names.extend(files);
+		}
+	}
+	Some(names)
 }
 
 #[allow(
 	clippy::filetype_is_file,
 	reason = "Only regular loose ref files are eligible for parallel reads"
 )]
-fn loose_names(dir: &Path, prefix: &str) -> Option<Vec<String>> {
-	let mut pending = vec![prefix.to_owned()];
-	let mut names = Vec::new();
-	while let Some(base) = pending.pop() {
-		for entry in fs::read_dir(dir.join(&base)).ok()? {
-			let entry = entry.ok()?;
-			let component = entry.file_name().into_string().ok()?;
-			let name = format!("{base}{component}");
-			let kind = entry.file_type().ok()?;
-			if kind.is_dir() {
-				pending.push(format!("{name}/"));
-			} else if kind.is_file() {
-				if !name.as_bytes().ends_with(b".lock") {
-					names.push(name);
-				}
-			} else {
-				return None;
+fn list_dir(
+	dir: &Path,
+	base: &str,
+) -> Option<(Vec<String>, Vec<String>)> {
+	let mut subdirs = Vec::new();
+	let mut files = Vec::new();
+	for entry in fs::read_dir(dir.join(base)).ok()? {
+		let entry = entry.ok()?;
+		let component = entry.file_name().into_string().ok()?;
+		let name = format!("{base}{component}");
+		let kind = entry.file_type().ok()?;
+		if kind.is_dir() {
+			subdirs.push(format!("{name}/"));
+		} else if kind.is_file() {
+			if !name.as_bytes().ends_with(b".lock") {
+				files.push(name);
 			}
+		} else {
+			return None;
 		}
 	}
-	Some(names)
+	Some((subdirs, files))
 }
 
 #[cfg(test)]
@@ -154,6 +198,11 @@ mod tests {
 		fs::create_dir_all(&dir)?;
 		for i in 0..PARALLEL_THRESHOLD {
 			fs::write(dir.join(i.to_string()), format!("{new}\n"))?;
+		}
+		for i in 0..IO_THREADS {
+			let nested = dir.join(format!("nested-{i}"));
+			fs::create_dir_all(&nested)?;
+			fs::write(nested.join("tip"), format!("{old}\n"))?;
 		}
 		fs::write(dir.join("pending.lock"), "in progress")?;
 		repo.reference_symbolic(
