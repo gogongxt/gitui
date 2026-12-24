@@ -21,6 +21,16 @@
 
 <h5 align="center">GitUI provides you with the comfort of a git GUI but right in your terminal</h1>
 
+## GitUI — gogongxt fork
+
+This fork builds on [GitUI](https://github.com/gitui-org/gitui) and the [streaming commit graph](https://github.com/gitui-org/gitui/pull/2890). Download [fork releases](https://github.com/gogongxt/gitui/releases) or run `cargo install --path . --locked` from this checkout. Distribution packages and crates.io generally ship upstream GitUI, not this fork.
+
+- In **Log** (`2`), `Alt+p` switches between the graph of all refs and a flat list of HEAD history, including merged branches. The first-parent chain is flush left. `Alt+h` selects HEAD without checking out a branch.
+- `Enter` shows commit details and total line changes beside the file count. In a **Diff**, `Alt+p` cycles the display layout instead. `delta` is optional.
+- `6` opens the HEAD reflog. Use `.` to see the available commands and your configured shortcuts.
+
+See the [changelog](CHANGELOG.md) for fork changes. The installation and project information below also covers upstream GitUI.
+
 ![](demo.gif)
 
 ## <a name="table-of-contents"></a> Table of Contents
@@ -78,7 +88,6 @@ For a [RustBerlin meetup presentation](https://youtu.be/rpilJV-eIVw?t=5334) ([sl
 
 These are the high level goals before calling out `1.0`:
 
-* visualize branching structure in log tab ([#81](https://github.com/gitui-org/gitui/issues/81))
 * interactive rebase ([#32](https://github.com/gitui-org/gitui/issues/32))
 - no git-lfs support (see [#2812](https://github.com/gitui-org/gitui/issues/2812))
 
@@ -195,7 +204,7 @@ conda install -c conda-forge gitui
 
 ### Release Binaries
 
-[Available for download in releases](https://github.com/gitui-org/gitui/releases)
+[Download this fork](https://github.com/gogongxt/gitui/releases) · [Upstream releases](https://github.com/gitui-org/gitui/releases)
 
 Binaries available for:
 
