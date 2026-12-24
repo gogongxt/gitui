@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## [v3.2] - 2026-12-25
+
+Log now keeps the current branch easy to follow, even when other branches are ahead or the graph is wider than the terminal.
+
+### Commit graph
+* HEAD and its first parents stay in the leftmost lane. Commits ahead of HEAD appear to the right and connect back only at their actual parent. Unrelated histories stay separate.
+* Wide graphs fold lanes behind `…` to leave room for subjects. Each row still shows its commit marker, and visible lanes keep their colors.
+* The shortcuts are unchanged: `Alt+h` selects HEAD and `Alt+p` switches between the all-refs graph and plain HEAD history, including merged branches.
+
+### Scrolling and display
+* Paging through Log reuses commit details from the previous screen instead of rereading overlapping commits from Git.
+* The selection no longer jumps when a new batch loads. Commits marked across batches keep their order in the history.
+* Widening the terminal or closing the details pane reveals more of long subjects. Narrow panes keep the HEAD label readable, and the selection background respects the display width of Unicode text.
+
 ## [v3.1] - 2026-12-24
 
 This release speeds up Log, the branch list and Status on large repositories and network filesystems. No repository maintenance or keymap changes are required.
