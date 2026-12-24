@@ -1,6 +1,7 @@
 use git2::{Oid, RebaseOptions, Repository};
 
 use super::{
+	branch::get_current_branch,
 	commit::signature_allow_undefined_name,
 	repo,
 	sign::{create_signed_commit, SignBuilder},
@@ -69,21 +70,6 @@ pub fn reword(
 			Err(e)
 		}
 	}
-}
-
-/// Gets the current branch the user is on.
-/// Returns none if they are not on a branch
-/// and Err if there was a problem finding the branch
-fn get_current_branch(
-	repo: &Repository,
-) -> Result<Option<git2::Branch<'_>>> {
-	for b in repo.branches(None)? {
-		let branch = b?.0;
-		if branch.is_head() {
-			return Ok(Some(branch));
-		}
-	}
-	Ok(None)
 }
 
 /// Changes the commit message of a commit with a specified oid

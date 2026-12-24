@@ -22,7 +22,7 @@ use utils::bytes2string;
 pub use callbacks::Callbacks;
 pub use tags::tags_missing_remote;
 
-use super::RepoPath;
+use super::{branch::get_current_branch, RepoPath};
 
 /// origin
 pub const DEFAULT_REMOTE_NAME: &str = "origin";
@@ -117,21 +117,6 @@ pub fn get_remote_url(
 pub fn get_default_remote(repo_path: &RepoPath) -> Result<String> {
 	let repo = repo(repo_path)?;
 	get_default_remote_in_repo(&repo)
-}
-
-/// Gets the current branch the user is on.
-/// Returns none if they are not on a branch
-/// and Err if there was a problem finding the branch
-fn get_current_branch(
-	repo: &Repository,
-) -> Result<Option<git2::Branch<'_>>> {
-	for b in repo.branches(None)? {
-		let branch = b?.0;
-		if branch.is_head() {
-			return Ok(Some(branch));
-		}
-	}
-	Ok(None)
 }
 
 /// Tries to find the default repo to fetch from based on configuration.

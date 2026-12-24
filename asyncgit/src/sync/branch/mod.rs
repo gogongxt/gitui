@@ -17,6 +17,18 @@ use git2::{Branch, BranchType, Repository};
 use scopetime::scope_time;
 use std::collections::HashSet;
 
+pub(crate) fn get_current_branch(
+	repo: &Repository,
+) -> Result<Option<Branch<'_>>> {
+	match repo.head() {
+		Ok(head) => Ok(head.is_branch().then(|| Branch::wrap(head))),
+		Err(e) if e.code() == git2::ErrorCode::UnbornBranch => {
+			Ok(None)
+		}
+		Err(e) => Err(e.into()),
+	}
+}
+
 /// returns the branch-name head is currently pointing to
 /// this might be expensive, see `cached::BranchName`
 pub(crate) fn get_branch_name(
@@ -900,6 +912,26 @@ mod test_remote_branches {
 				None
 			}
 		}
+	}
+
+	#[test]
+	fn current_branch_distinguishes_detached_and_unborn_head(
+	) -> Result<()> {
+		let (_dir, repo) = crate::sync::tests::repo_init()?;
+		let head = repo.head()?;
+		let id = head.peel_to_commit()?.id();
+		assert_eq!(
+			get_current_branch(&repo)?
+				.expect("branch")
+				.get()
+				.name_bytes(),
+			head.name_bytes()
+		);
+		repo.set_head_detached(id)?;
+		assert!(get_current_branch(&repo)?.is_none());
+		repo.set_head("refs/heads/unborn")?;
+		assert!(get_current_branch(&repo)?.is_none());
+		Ok(())
 	}
 
 	#[test]
