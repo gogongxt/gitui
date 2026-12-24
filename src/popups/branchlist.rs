@@ -291,7 +291,6 @@ impl BranchListPopup {
 			|| key_match(e, self.key_config.keys.move_left)
 		{
 			self.local = !self.local;
-			self.check_remotes();
 			self.update_branches()?;
 			return Ok(EventState::Consumed);
 		}
@@ -311,20 +310,17 @@ impl BranchListPopup {
 		Ok(())
 	}
 
-	fn check_remotes(&mut self) {
-		if self.visible {
-			self.has_remotes =
-				get_branches_info(&self.repo.borrow(), false)
-					.is_ok_and(|branches| !branches.is_empty());
-		}
-	}
-
 	/// fetch list of branches
 	pub fn update_branches(&mut self) -> Result<()> {
 		if self.is_visible() {
-			self.check_remotes();
 			self.branches =
 				get_branches_info(&self.repo.borrow(), self.local)?;
+			self.has_remotes = if self.local {
+				sync::branch::has_remote_branches(&self.repo.borrow())
+					.unwrap_or(false)
+			} else {
+				!self.branches.is_empty()
+			};
 			//remove remote branch called `HEAD`
 			if !self.local {
 				self.branches

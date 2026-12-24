@@ -120,6 +120,14 @@ pub fn validate_branch_name(name: &str) -> Result<bool> {
 	Ok(valid)
 }
 
+/// Whether at least one remote-tracking ref resolves to a commit.
+pub fn has_remote_branches(repo_path: &RepoPath) -> Result<bool> {
+	let repo = super::repository::gix_repo(repo_path)?;
+	let refs = repo.references()?;
+	let mut branches = refs.remote_branches()?.flatten();
+	Ok(branches.any(|mut r| r.peel_to_commit().is_ok()))
+}
+
 /// returns a list of `BranchInfo` with a simple summary on each branch
 /// `local` filters for local branches otherwise remote branches will be returned
 pub fn get_branches_info(
@@ -130,13 +138,14 @@ pub fn get_branches_info(
 
 	let repo = repo(repo_path)?;
 
-	let (filter, remotes_with_tracking) = if local {
-		(BranchType::Local, HashSet::default())
+	// BranchType filtering happens after libgit2 reads each ref.
+	let (pattern, remotes_with_tracking) = if local {
+		("refs/heads/*", HashSet::default())
 	} else {
 		let remotes: HashSet<_> = repo
-			.branches(Some(BranchType::Local))?
+			.references_glob("refs/heads/*")?
 			.filter_map(|b| {
-				let branch = b.ok()?.0;
+				let branch = Branch::wrap(b.ok()?);
 				let upstream = branch.upstream();
 				upstream
 					.ok()?
@@ -145,36 +154,31 @@ pub fn get_branches_info(
 					.map(ToOwned::to_owned)
 			})
 			.collect();
-		(BranchType::Remote, remotes)
+		("refs/remotes/*", remotes)
 	};
 
 	let mut branches_for_display: Vec<BranchInfo> = repo
-		.branches(Some(filter))?
+		.references_glob(pattern)?
 		.map(|b| {
-			let branch = b?.0;
+			let branch = Branch::wrap(b?);
 			let top_commit = branch.get().peel_to_commit()?;
 			let reference = bytes2string(branch.get().name_bytes())?;
-			let upstream = branch.upstream();
-
-			let remote = repo
-				.branch_upstream_remote(&reference)
-				.ok()
-				.as_ref()
-				.and_then(|upstream_remote| {
-					git2::Buf::as_str(upstream_remote).ok()
-				})
-				.map(String::from);
-
 			let name_bytes = branch.name_bytes()?;
-
-			let upstream_branch =
-				upstream.ok().and_then(|upstream| {
-					bytes2string(upstream.get().name_bytes())
-						.ok()
-						.map(|reference| UpstreamBranch { reference })
-				});
-
 			let details = if local {
+				let remote = repo
+					.branch_upstream_remote(&reference)
+					.ok()
+					.as_ref()
+					.and_then(|name| name.as_str().ok())
+					.map(String::from);
+				let upstream_branch =
+					branch.upstream().ok().and_then(|upstream| {
+						bytes2string(upstream.get().name_bytes())
+							.ok()
+							.map(|reference| UpstreamBranch {
+								reference,
+							})
+					});
 				BranchDetails::Local(LocalBranch {
 					is_head: branch.is_head(),
 					has_upstream: upstream_branch.is_some(),
@@ -896,6 +900,32 @@ mod test_remote_branches {
 				None
 			}
 		}
+	}
+
+	#[test]
+	fn remote_probe_and_local_glob_preserve_nested_branches(
+	) -> Result<()> {
+		let (dir, repo) = crate::sync::tests::repo_init()?;
+		let path = RepoPath::from(dir.path().to_owned());
+		let tip = repo.head()?.peel_to_commit()?;
+		repo.branch("feature/test", &tip, false)?;
+		assert!(!has_remote_branches(&path)?);
+		repo.reference(
+			"refs/remotes/origin/feature/test",
+			tip.id(),
+			false,
+			"test",
+		)?;
+		assert!(has_remote_branches(&path)?);
+		let local = get_branches_info(&path, true)?;
+		assert_eq!(local.len(), 2);
+		assert!(local
+			.iter()
+			.any(|branch| branch.name == "feature/test"));
+		let remote = get_branches_info(&path, false)?;
+		assert_eq!(remote.len(), 1);
+		assert_eq!(remote[0].name, "origin/feature/test");
+		Ok(())
 	}
 
 	#[test]
