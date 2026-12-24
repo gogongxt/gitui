@@ -173,6 +173,21 @@ pub fn get_status(
 	status_type: StatusType,
 	show_untracked: Option<ShowUntrackedFilesConfig>,
 ) -> Result<Vec<StatusItem>> {
+	get_status_with_tracked(
+		repo_path,
+		status_type,
+		show_untracked,
+		|_| {},
+	)
+}
+
+pub(crate) fn get_status_with_tracked(
+	repo_path: &RepoPath,
+	status_type: StatusType,
+	show_untracked: Option<ShowUntrackedFilesConfig>,
+	mut tracked: impl FnMut(&StatusItem),
+) -> Result<Vec<StatusItem>> {
+	use gix::status::index_worktree::iter::Summary;
 	scope_time!("get_status");
 
 	let repo: gix::Repository = gix_repo(repo_path)?;
@@ -208,12 +223,17 @@ pub fn get_status(
 					continue;
 				};
 
-				let status = item.summary().map(Into::into);
-
-				if let Some(status) = status {
-					let path = item.rela_path().to_string();
-
-					res.push(StatusItem { path, status });
+				if let Some(summary) = item.summary() {
+					let change = StatusItem {
+						path: item.rela_path().to_string(),
+						status: summary.into(),
+					};
+					// Added is untracked; intent-to-add has the same UI
+					// marker but can still contribute to an index diff.
+					if !matches!(summary, Summary::Added) {
+						tracked(&change);
+					}
+					res.push(change);
 				}
 			}
 		}

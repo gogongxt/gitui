@@ -1,6 +1,7 @@
 use crate::{
 	error::Result,
 	hash,
+	linestats::Workdir,
 	sync::{
 		self, status::StatusType, RepoPath, ShowUntrackedFilesConfig,
 	},
@@ -18,6 +19,7 @@ use std::{
 #[derive(Default, Hash, Clone)]
 pub struct Status {
 	pub items: Vec<StatusItem>,
+	pub(crate) workdir: Workdir,
 }
 
 ///
@@ -180,12 +182,13 @@ impl AsyncStatus {
 		status_type: StatusType,
 		config: Option<ShowUntrackedFilesConfig>,
 	) -> Result<Status> {
-		Ok(Status {
-			items: sync::status::get_status(
-				repo,
-				status_type,
-				config,
-			)?,
-		})
+		let mut workdir = Workdir::Clean;
+		let items = sync::status::get_status_with_tracked(
+			repo,
+			status_type,
+			config,
+			|item| workdir.track(item),
+		)?;
+		Ok(Status { items, workdir })
 	}
 }

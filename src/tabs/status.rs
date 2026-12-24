@@ -488,7 +488,7 @@ impl Status {
 				self.git_line_stats.fetch_for_status(
 					options,
 					&stage_status.items,
-					&workdir_status.items,
+					&workdir_status,
 				)?;
 			}
 		}
