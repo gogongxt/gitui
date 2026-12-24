@@ -232,7 +232,9 @@ fn staged_diff_raw<'a>(
 	)?)
 }
 
-fn diff_line_stats(diff: &Diff<'_>) -> Result<(usize, usize)> {
+pub(crate) fn diff_line_stats(
+	diff: &Diff<'_>,
+) -> Result<(usize, usize)> {
 	let stats = diff.stats()?;
 	Ok((stats.insertions(), stats.deletions()))
 }

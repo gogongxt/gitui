@@ -1,16 +1,19 @@
 use crate::{
 	error::Result,
-	sync::{self, commit_files::OldNew, CommitId, RepoPath},
+	sync::{
+		commit_files::{
+			get_commit_files_with_stats, CommitFiles, OldNew,
+		},
+		CommitId, RepoPath,
+	},
 	AsyncGitNotification, StatusItem,
 };
 use crossbeam_channel::Sender;
 use std::sync::{Arc, Mutex};
 
-type ResultType = Vec<StatusItem>;
-
 #[derive(Default)]
 struct State {
-	current: Option<(CommitFilesParams, ResultType)>,
+	current: Option<(CommitFilesParams, Arc<CommitFiles>)>,
 	requested: Option<CommitFilesParams>,
 }
 
@@ -68,8 +71,23 @@ impl AsyncCommitFiles {
 	///
 	pub fn current(
 		&self,
-	) -> Result<Option<(CommitFilesParams, ResultType)>> {
-		Ok(self.state.lock()?.current.clone())
+	) -> Result<Option<(CommitFilesParams, Vec<StatusItem>)>> {
+		let current = self.state.lock()?.current.clone();
+		Ok(current.map(|(id, result)| (id, result.files.clone())))
+	}
+
+	/// Only expose totals together with the files for this selection.
+	pub fn current_for(
+		&self,
+		params: CommitFilesParams,
+	) -> Result<Option<Arc<CommitFiles>>> {
+		Ok(self
+			.state
+			.lock()?
+			.current
+			.as_ref()
+			.filter(|(id, _)| *id == params)
+			.map(|(_, result)| Arc::clone(result)))
 	}
 	///
 	pub fn is_pending(&self) -> bool {
@@ -95,11 +113,12 @@ impl AsyncCommitFiles {
 		rayon_core::spawn(move || {
 			let mut params = params;
 			loop {
-				let result = sync::get_commit_files(
+				let result = get_commit_files_with_stats(
 					&repo,
 					params.id,
 					params.other,
-				);
+				)
+				.map(Arc::new);
 				let Ok(mut state) = state.lock() else { return };
 				if let Some(newer) =
 					state.requested.filter(|p| *p != params)

@@ -24,6 +24,7 @@ use crossterm::event::Event;
 use ratatui::{layout::Rect, text::Span, Frame};
 use std::fmt::Write;
 use std::{borrow::Cow, cell::Cell, path::Path};
+use unicode_width::UnicodeWidthStr;
 
 //TODO: use new `filetreelist` crate
 
@@ -31,6 +32,7 @@ use std::{borrow::Cow, cell::Cell, path::Path};
 #[allow(clippy::struct_excessive_bools)]
 pub struct StatusTreeComponent {
 	title: String,
+	title_with_stats: Option<String>,
 	tree: StatusTree,
 	pending: bool,
 	current_hash: u64,
@@ -51,6 +53,7 @@ impl StatusTreeComponent {
 	pub fn new(env: &Environment, title: &str, focus: bool) -> Self {
 		Self {
 			title: title.to_string(),
+			title_with_stats: None,
 			tree: StatusTree::default(),
 			current_hash: 0,
 			focused: focus,
@@ -157,7 +160,14 @@ impl StatusTreeComponent {
 	}
 
 	///
-	pub fn set_title(&mut self, title: String) {
+	pub fn set_title(
+		&mut self,
+		title: String,
+		line_stats: Option<(usize, usize)>,
+	) {
+		self.title_with_stats = line_stats.map(|(added, deleted)| {
+			format!("{title} (+{added} -{deleted})")
+		});
 		self.title = title;
 	}
 
@@ -477,10 +487,17 @@ impl DrawableComponent for StatusTreeComponent {
 				})
 				.skip(self.scroll_top.get());
 
+			let title = self
+				.title_with_stats
+				.as_deref()
+				.filter(|text| {
+					text.width() + 2 <= usize::from(r.width)
+				})
+				.unwrap_or(&self.title);
 			ui::draw_list(
 				f,
 				r,
-				self.title.as_str(),
+				title,
 				items,
 				self.focused,
 				&self.theme,

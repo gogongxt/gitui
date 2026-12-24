@@ -80,16 +80,10 @@ impl CommitDetailsComponent {
 		params: Option<CommitFilesParams>,
 		tags: Option<&CommitTags>,
 	) -> Result<()> {
-		if params.is_none() {
-			self.single_details.set_commit(None, None);
-			self.compare_details.set_commits(None);
-		}
-
 		self.commit = params;
-
+		self.file_tree.set_commit(params.map(|p| p.id));
+		let mut line_stats = None;
 		if let Some(id) = params {
-			self.file_tree.set_commit(Some(id.id));
-
 			if let Some(other) = id.other {
 				self.compare_details.set_commits(Some(OldNew {
 					new: id.id,
@@ -100,22 +94,22 @@ impl CommitDetailsComponent {
 					.set_commit(Some(id.id), tags.cloned());
 			}
 
-			if let Some((fetched_id, res)) =
-				self.git_commit_files.current()?
+			if let Some(result) =
+				self.git_commit_files.current_for(id)?
 			{
-				if fetched_id == id {
-					self.file_tree.update(res.as_slice())?;
-					self.file_tree.set_title(self.get_files_title());
-
-					return Ok(());
-				}
+				self.file_tree.update(&result.files)?;
+				line_stats = result.line_stats;
+			} else {
+				self.file_tree.clear()?;
+				self.git_commit_files.fetch(id)?;
 			}
-
-			self.file_tree.clear()?;
-			self.git_commit_files.fetch(id)?;
+		} else {
+			self.single_details.set_commit(None, None);
+			self.compare_details.set_commits(None);
+			self.file_tree.update(&[])?;
 		}
 
-		self.file_tree.set_title(self.get_files_title());
+		self.file_tree.set_title(self.get_files_title(), line_stats);
 
 		Ok(())
 	}
@@ -299,5 +293,77 @@ impl Component for CommitDetailsComponent {
 		} else {
 			self.set_focus(Focus::None);
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use asyncgit::{
+		sync::{commit, stage_add_file, RepoPath},
+		AsyncGitNotification,
+	};
+	use ratatui::{backend::TestBackend, Terminal};
+	use std::{path::Path, time::Duration};
+
+	fn files_header(
+		details: &CommitDetailsComponent,
+		width: u16,
+	) -> Result<String> {
+		let mut terminal = Terminal::new(TestBackend::new(width, 6))?;
+		let mut frame = terminal.get_frame();
+		details
+			.files()
+			.draw(&mut frame, Rect::new(0, 0, width, 6))?;
+		let buffer = frame.buffer_mut();
+		Ok((0..width).map(|x| buffer[(x, 0)].symbol()).collect())
+	}
+
+	#[test]
+	fn files_title_tracks_whole_commit_and_clears_on_switch(
+	) -> Result<()> {
+		let (dir, _repo) = git2_testing::repo_init_empty();
+		let path = RepoPath::Path(dir.path().to_owned());
+		let write = |name: &str, text: &[u8]| -> Result<()> {
+			std::fs::write(dir.path().join(name), text)?;
+			stage_add_file(&path, Path::new(name))?;
+			Ok(())
+		};
+		write("a.txt", b"one\ntwo\n")?;
+		let root = commit(&path, "root")?;
+		write("a.txt", b"one\nthree\n")?;
+		write("b.txt", b"four\nfive\n")?;
+		write("blob.bin", b"\0binary\n")?;
+		let next = commit(&path, "multiple files")?;
+
+		let mut env = Environment::test_env();
+		*env.repo.borrow_mut() = path;
+		let (tx, rx) = crossbeam_channel::unbounded();
+		env.sender_git = tx;
+		let mut details = CommitDetailsComponent::new(&env);
+		details.show()?;
+		for (id, files, totals) in
+			[(next, 3, "(+3 -1)"), (root, 1, "(+2 -0)")]
+		{
+			let params = Some(CommitFilesParams::from(id));
+			details.set_commits(params, None)?;
+			assert!(!files_header(&details, 40)?.contains("(+"));
+			assert_eq!(
+				rx.recv_timeout(Duration::from_secs(5))?,
+				AsyncGitNotification::CommitFiles
+			);
+			details.set_commits(params, None)?;
+			let title = files_header(&details, 40)?;
+			assert!(
+				title.starts_with(&format!(
+					"┌Files: {files} {totals}─"
+				)),
+				"{title}"
+			);
+			assert!(!files_header(&details, 14)?.contains("(+"));
+		}
+		details.set_commits(None, None)?;
+		assert!(!files_header(&details, 40)?.contains("(+"));
+		Ok(())
 	}
 }

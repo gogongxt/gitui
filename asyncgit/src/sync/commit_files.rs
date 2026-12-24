@@ -46,29 +46,61 @@ pub fn get_commit_files(
 	id: CommitId,
 	other: Option<CommitId>,
 ) -> Result<Vec<StatusItem>> {
-	scope_time!("get_commit_files");
-
 	let repo = repo(repo_path)?;
+	let diff = files_diff(&repo, repo_path, id, other)?;
+	Ok(changed_files(&diff))
+}
 
-	let diff = if let Some(other) = other {
+/// File list and aggregate line counts for the same commit or comparison.
+pub struct CommitFiles {
+	/// Changed paths, including binary files.
+	pub files: Vec<StatusItem>,
+	/// Insertions and deletions, if the patch could be read.
+	pub line_stats: Option<(usize, usize)>,
+}
+
+pub(crate) fn get_commit_files_with_stats(
+	repo_path: &RepoPath,
+	id: CommitId,
+	other: Option<CommitId>,
+) -> Result<CommitFiles> {
+	let repo = repo(repo_path)?;
+	let diff = files_diff(&repo, repo_path, id, other)?;
+	Ok(CommitFiles {
+		files: changed_files(&diff),
+		line_stats: super::diff::diff_line_stats(&diff)
+			.inspect_err(|e| log::warn!("commit line counts: {e}"))
+			.ok(),
+	})
+}
+
+fn files_diff<'a>(
+	repo: &'a Repository,
+	repo_path: &RepoPath,
+	id: CommitId,
+	other: Option<CommitId>,
+) -> Result<Diff<'a>> {
+	scope_time!("get_commit_files");
+	if let Some(other) = other {
 		get_compare_commits_diff(
-			&repo,
-			sort_commits(&repo, (id, other))?,
+			repo,
+			sort_commits(repo, (id, other))?,
 			None,
 			None,
-		)?
+		)
 	} else {
 		get_commit_diff(
-			&repo,
+			repo,
 			id,
 			None,
 			None,
 			Some(&get_stashes(repo_path)?.into_iter().collect()),
-		)?
-	};
+		)
+	}
+}
 
-	let res = diff
-		.deltas()
+fn changed_files(diff: &Diff<'_>) -> Vec<StatusItem> {
+	diff.deltas()
 		.map(|delta| {
 			let status = StatusItemType::from(delta.status());
 
@@ -81,9 +113,7 @@ pub fn get_commit_files(
 				status,
 			}
 		})
-		.collect::<Vec<_>>();
-
-	Ok(res)
+		.collect()
 }
 
 /// get diff of two arbitrary commits
