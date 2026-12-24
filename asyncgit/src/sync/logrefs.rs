@@ -43,25 +43,7 @@ impl LogRefs {
 					.into_owned(),
 			});
 		}
-		for reference in repo.references()?.flatten() {
-			let Some(name) =
-				reference.name_bytes().strip_prefix(b"refs/")
-			else {
-				continue;
-			};
-			if reference.symbolic_target_bytes().is_some()
-				&& name.starts_with(b"remotes/")
-				&& name.ends_with(b"/HEAD")
-			{
-				continue;
-			}
-			let target = reference
-				.target()
-				.or_else(|| reference.resolve().ok()?.target());
-			if let Some(id) = target {
-				refs.targets.insert(name.into(), id);
-			}
-		}
+		refs.targets = super::ref_targets::Scope::Log.read(repo)?;
 		if previous.is_some_and(|old| {
 			old.head == refs.head
 				&& old.shallow_modified == refs.shallow_modified

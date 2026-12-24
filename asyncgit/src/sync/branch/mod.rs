@@ -151,75 +151,97 @@ pub fn get_branches_info(
 	let repo = repo(repo_path)?;
 
 	// BranchType filtering happens after libgit2 reads each ref.
-	let (pattern, remotes_with_tracking) = if local {
-		("refs/heads/*", HashSet::default())
+	let heads = repo
+		.references_glob("refs/heads/*")?
+		.flatten()
+		.map(Branch::wrap);
+	let mut branches: Vec<BranchInfo> = if local {
+		heads
+			.filter_map(|branch| local_info(&repo, &branch).ok())
+			.collect()
 	} else {
-		let remotes: HashSet<_> = repo
-			.references_glob("refs/heads/*")?
-			.filter_map(|b| {
-				let branch = Branch::wrap(b.ok()?);
-				let upstream = branch.upstream();
-				upstream
+		let tracked: HashSet<_> = heads
+			.filter_map(|branch| {
+				branch
+					.upstream()
 					.ok()?
 					.name_bytes()
 					.ok()
 					.map(ToOwned::to_owned)
 			})
 			.collect();
-		("refs/remotes/*", remotes)
-	};
-
-	let mut branches_for_display: Vec<BranchInfo> = repo
-		.references_glob(pattern)?
-		.map(|b| {
-			let branch = Branch::wrap(b?);
-			let top_commit = branch.get().peel_to_commit()?;
-			let reference = bytes2string(branch.get().name_bytes())?;
-			let name_bytes = branch.name_bytes()?;
-			let details = if local {
-				let remote = repo
-					.branch_upstream_remote(&reference)
-					.ok()
-					.as_ref()
-					.and_then(|name| name.as_str().ok())
-					.map(String::from);
-				let upstream_branch =
-					branch.upstream().ok().and_then(|upstream| {
-						bytes2string(upstream.get().name_bytes())
-							.ok()
-							.map(|reference| UpstreamBranch {
-								reference,
-							})
-					});
-				BranchDetails::Local(LocalBranch {
-					is_head: branch.is_head(),
-					has_upstream: upstream_branch.is_some(),
-					upstream: upstream_branch,
-					remote,
-				})
-			} else {
-				BranchDetails::Remote(RemoteBranch {
-					has_tracking: remotes_with_tracking
-						.contains(name_bytes),
-				})
-			};
-
-			Ok(BranchInfo {
-				name: bytes2string(name_bytes)?,
-				reference,
-				top_commit_message: bytes2string(
-					top_commit.summary_bytes().unwrap_or_default(),
-				)?,
-				top_commit: top_commit.id().into(),
-				details,
+		super::ref_targets::Scope::Remotes
+			.read(&repo)?
+			.into_iter()
+			.filter_map(|(name, id)| {
+				let commit = repo
+					.find_object(id, None)
+					.ok()?
+					.peel_to_commit()
+					.ok()?;
+				let details = BranchDetails::Remote(RemoteBranch {
+					has_tracking: tracked.contains(name.as_ref()),
+				});
+				let name = bytes2string(&name).ok()?;
+				branch_info(
+					format!("refs/remotes/{name}"),
+					name,
+					&commit,
+					details,
+				)
+				.ok()
 			})
-		})
-		.filter_map(Result::ok)
-		.collect();
+			.collect()
+	};
+	branches.sort_by(|a, b| a.name.cmp(&b.name));
+	Ok(branches)
+}
 
-	branches_for_display.sort_by(|a, b| a.name.cmp(&b.name));
+fn local_info(
+	repo: &Repository,
+	branch: &Branch<'_>,
+) -> Result<BranchInfo> {
+	let reference = bytes2string(branch.get().name_bytes())?;
+	let remote = repo
+		.branch_upstream_remote(&reference)
+		.ok()
+		.as_ref()
+		.and_then(|name| name.as_str().ok())
+		.map(String::from);
+	let upstream = branch.upstream().ok().and_then(|upstream| {
+		bytes2string(upstream.get().name_bytes())
+			.ok()
+			.map(|reference| UpstreamBranch { reference })
+	});
+	let details = BranchDetails::Local(LocalBranch {
+		is_head: branch.is_head(),
+		has_upstream: upstream.is_some(),
+		upstream,
+		remote,
+	});
+	branch_info(
+		reference,
+		bytes2string(branch.name_bytes()?)?,
+		&branch.get().peel_to_commit()?,
+		details,
+	)
+}
 
-	Ok(branches_for_display)
+fn branch_info(
+	reference: String,
+	name: String,
+	tip: &git2::Commit<'_>,
+	details: BranchDetails,
+) -> Result<BranchInfo> {
+	Ok(BranchInfo {
+		name,
+		reference,
+		top_commit_message: bytes2string(
+			tip.summary_bytes().unwrap_or_default(),
+		)?,
+		top_commit: tip.id().into(),
+		details,
+	})
 }
 
 ///

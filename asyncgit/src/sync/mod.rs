@@ -22,6 +22,7 @@ mod logwalker;
 mod merge;
 mod patches;
 mod rebase;
+mod ref_targets;
 mod reflog;
 pub mod remotes;
 mod repository;
