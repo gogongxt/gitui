@@ -8,7 +8,7 @@ use crate::{
 		repository::{gix_repo, repo},
 	},
 };
-use git2::{Commit, Error, Oid};
+use git2::Oid;
 use scopetime::scope_time;
 use smallvec::SmallVec;
 use unicode_truncate::UnicodeTruncateStr;
@@ -147,14 +147,9 @@ pub fn get_commits_info(
 	let repo = repo(repo_path)?;
 	let mailmap = repo.mailmap()?;
 
-	let commits = ids
-		.iter()
-		.map(|id| repo.find_commit((*id).into()))
-		.collect::<std::result::Result<Vec<Commit>, Error>>()?
-		.into_iter();
-
-	let res = commits
-		.map(|c: Commit| {
+	ids.iter()
+		.map(|id| {
+			let c = repo.find_commit((*id).into())?;
 			let message = get_message(&c, Some(message_length_limit));
 			let author = get_author_of_commit(&c, &mailmap)
 				.name()
@@ -163,21 +158,19 @@ pub fn get_commits_info(
 					|| String::from("<unknown>"),
 					String::from,
 				);
-			CommitInfo {
+			Ok(CommitInfo {
 				message,
 				author,
 				time: c.time().seconds(),
 				id: CommitId(c.id()),
 				parents: c
-					.parents()
+					.parent_ids()
 					.take(2)
-					.map(|p| CommitId(p.id()))
+					.map(CommitId)
 					.collect(),
-			}
+			})
 		})
-		.collect::<Vec<_>>();
-
-	Ok(res)
+		.collect()
 }
 
 ///
@@ -283,6 +276,8 @@ mod tests {
 		assert_eq!(res.len(), 2);
 		assert_eq!(res[0].message.as_str(), "commit2");
 		assert_eq!(res[0].author.as_str(), "name");
+		assert_eq!(res[0].parents.as_slice(), &[c1]);
+		assert!(res[1].parents.is_empty());
 		assert_eq!(res[1].message.as_str(), "commit1");
 
 		File::create(root.join(".mailmap"))?

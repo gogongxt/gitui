@@ -99,11 +99,6 @@ impl ItemBatch {
 		self.index_offset.unwrap_or_default()
 	}
 
-	///
-	pub const fn index_offset_raw(&self) -> Option<usize> {
-		self.index_offset
-	}
-
 	/// shortcut to get an `Iter` of our internal items
 	pub fn iter(&self) -> Iter<'_, LogEntry> {
 		self.items.iter()

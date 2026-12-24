@@ -35,7 +35,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 const ELEMENTS_PER_LINE: usize = 9;
-const SLICE_SIZE: usize = 1200;
+const MIN_SCROLL_MARGIN: usize = 64;
 
 const GRAPH_COLORS: &[Color] = &[
 	Color::Blue,
@@ -246,12 +246,7 @@ impl CommitList {
 			self.index_matches(start);
 		}
 
-		let selection = self.selection();
-		let selection_max = self.selection_max();
-
-		if self.needs_data(selection, selection_max) || new_commits {
-			self.fetch_commits();
-		}
+		self.fetch_commits();
 	}
 
 	///
@@ -805,53 +800,39 @@ impl CommitList {
 		self.selection.saturating_sub(self.items.index_offset())
 	}
 
-	fn needs_data(&self, idx: usize, idx_max: usize) -> bool {
-		self.items.needs_data(idx, idx_max)
-	}
-
-	// checks if first entry in items is the same commit as we expect
-	fn is_list_in_sync(&self) -> bool {
-		self.items
-			.index_offset_raw()
-			.and_then(|index| {
-				self.items
-					.iter()
-					.next()
-					.map(|item| item.id == self.commits[index])
-			})
-			.unwrap_or_default()
-	}
-
 	fn fetch_commits(&mut self) {
-		let want_min =
-			self.selection().saturating_sub(SLICE_SIZE / 2);
-		let commits = self.commits.len();
-
-		let want_min = want_min.min(commits);
-
-		let index_in_sync = self
-			.items
-			.index_offset_raw()
-			.is_some_and(|index| want_min == index);
-
-		if !index_in_sync || !self.is_list_in_sync() {
-			let commits = sync::get_commits_info(
-				&self.repo.borrow(),
-				self.commits
-					.iter()
-					.skip(want_min)
-					.take(SLICE_SIZE)
-					.copied()
-					.collect_vec()
-					.as_slice(),
-				self.current_size()
-					.map_or(100u16, |size| size.0)
-					.into(),
-			);
-
-			if let Ok(commits) = commits {
-				self.items.set_items(want_min, commits);
-			}
+		let count = self.commits.len();
+		if count == 0 {
+			return;
+		}
+		let (width, height) = self.current_size().unwrap_or((100, 0));
+		let margin = usize::from(height).max(MIN_SCROLL_MARGIN);
+		let selection = self.selection().min(count - 1);
+		let loaded = self.items.index_offset();
+		// List replacements clear the batch; appended IDs cannot move earlier rows.
+		if loaded <= selection.saturating_sub(margin)
+			&& loaded + self.items.iter().len()
+				>= (selection + margin + 1).min(count)
+		{
+			return;
+		}
+		let size = margin * 4;
+		let start = selection
+			.saturating_sub(size / 2)
+			.min(count.saturating_sub(size));
+		let ids = self
+			.commits
+			.iter()
+			.skip(start)
+			.take(size)
+			.copied()
+			.collect_vec();
+		if let Ok(commits) = sync::get_commits_info(
+			&self.repo.borrow(),
+			&ids,
+			width.into(),
+		) {
+			self.items.set_items(start, commits);
 		}
 	}
 }
