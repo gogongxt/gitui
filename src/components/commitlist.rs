@@ -38,6 +38,8 @@ use unicode_width::UnicodeWidthStr;
 const ELEMENTS_PER_LINE: usize = 9;
 const MIN_SCROLL_MARGIN: usize = 64;
 const WINDOW_MARGINS: usize = 4;
+// A subject decoded in the details pane should still fit when it closes.
+const MIN_SUBJECT_WIDTH: usize = 256;
 
 /// Renders the log with a graph between the author and the subject.
 pub struct CommitList {
@@ -46,6 +48,7 @@ pub struct CommitList {
 	selection: usize,
 	match_positions: Vec<usize>,
 	items: ItemBatch,
+	subject_width: usize,
 	highlights: Option<Rc<IndexSet<CommitId>>>,
 	commits: IndexSet<CommitId>,
 	/// Marks and scroll positions use global indices, not offsets into
@@ -75,6 +78,7 @@ impl CommitList {
 		Self {
 			repo: env.repo.clone(),
 			items: ItemBatch::default(),
+			subject_width: MIN_SUBJECT_WIDTH,
 			marked: Vec::with_capacity(2),
 			selection: 0,
 			match_positions: Vec::new(),
@@ -131,6 +135,7 @@ impl CommitList {
 	) {
 		let previous = self.selected_entry().map(|e| e.id);
 		self.refs = refs;
+		self.subject_width = self.window_size().1;
 		self.items.set_items(0, preview);
 		self.commits = commits.into_iter().collect();
 		self.selection = previous
@@ -665,7 +670,9 @@ impl CommitList {
 			.or_else(|| crossterm::terminal::size().ok())
 			.unwrap_or((100, 0));
 		let margin = usize::from(height).max(MIN_SCROLL_MARGIN);
-		(margin * WINDOW_MARGINS, width.into())
+		// Growing a terminal by one column must not cause a Git read at every step.
+		let budget = usize::from(width).next_power_of_two();
+		(margin * WINDOW_MARGINS, self.subject_width.max(budget))
 	}
 
 	fn fetch_commits(&mut self) {
@@ -678,7 +685,8 @@ impl CommitList {
 		let selection = self.selection().min(count - 1);
 		let loaded = self.items.index_offset();
 		// List replacements clear the batch; appended IDs cannot move earlier rows.
-		if loaded <= selection.saturating_sub(margin)
+		if width == self.subject_width
+			&& loaded <= selection.saturating_sub(margin)
 			&& loaded + self.items.iter().len()
 				>= (selection + margin + 1).min(count)
 		{
@@ -694,10 +702,20 @@ impl CommitList {
 			.take(size)
 			.copied()
 			.collect_vec();
-		if let Ok(commits) =
-			sync::get_commits_info(&self.repo.borrow(), &ids, width)
-		{
-			self.items.set_items(start, commits);
+		let load = |ids: &[CommitId]| {
+			sync::get_commits_info(&self.repo.borrow(), ids, width)
+		};
+		let result = if width > self.subject_width {
+			// Shorter cached subjects cannot fill a wider terminal.
+			load(&ids).map(|rows| self.items.set_items(start, rows))
+		} else {
+			self.items.load_window(start, ids, load)
+		};
+		match result {
+			Ok(()) => self.subject_width = width,
+			Err(err) => {
+				log::debug!("Cannot load commit window: {err}");
+			}
 		}
 	}
 }
@@ -857,6 +875,7 @@ mod tests {
 				highlights: Option::None,
 				refs: Arc::default(),
 				items: ItemBatch::default(),
+				subject_width: MIN_SUBJECT_WIDTH,
 				commits: IndexSet::default(),
 				marked: Vec::default(),
 				scroll_top: Cell::default(),
@@ -944,6 +963,38 @@ mod tests {
 				(*idx, cl.items.iter().nth(*idx - offset).unwrap().id)
 			})
 			.collect()
+	}
+
+	#[test]
+	fn cached_subjects_survive_resizing_and_expand_when_needed(
+	) -> Result<()> {
+		let (dir, repo) = git2_testing::repo_init();
+		let sig = repo.signature()?;
+		let parent = repo.head()?.peel_to_commit()?;
+		let subject = "a".repeat(310);
+		let id = repo.commit(
+			Some("HEAD"),
+			&sig,
+			&sig,
+			&subject,
+			&parent.tree()?,
+			&[&parent],
+		)?;
+		let mut list = CommitList::default();
+		*list.repo.borrow_mut() =
+			sync::RepoPath::Path(dir.path().into());
+		list.commits.insert(id.into());
+		for (width, expected) in
+			[(68, 256), (176, 256), (400, 310), (68, 310)]
+		{
+			list.current_size.set(Some((width, 24)));
+			list.fetch_commits();
+			assert_eq!(
+				list.selected_entry().map(|entry| entry.msg.len()),
+				Some(expected)
+			);
+		}
+		Ok(())
 	}
 
 	#[test]
