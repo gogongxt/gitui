@@ -6,7 +6,7 @@ use crate::{
 		Component, DrawableComponent, EventState, ScrollType,
 	},
 	keys::{key_match, SharedKeyConfig},
-	queue::{InternalEvent, Queue},
+	queue::{InternalEvent, NeedsUpdate, Queue},
 	strings::{self, symbol},
 	try_or_popup,
 	ui::style::SharedTheme,
@@ -226,6 +226,7 @@ impl CommitList {
 				"failed to checkout commit:",
 				checkout_commit(&self.repo.borrow(), commit_hash)
 			);
+			self.queue.push(InternalEvent::Update(NeedsUpdate::ALL));
 		}
 	}
 

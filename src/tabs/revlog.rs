@@ -113,39 +113,40 @@ impl Revlog {
 		if self.is_visible() {
 			let (rows, width) = self.list.window_size();
 			self.git_log.fetch_with_preview(rows, width)?;
-			let scope = if self.list.is_graph_visible() {
-				LogScope::AllRefs
-			} else {
-				LogScope::Head
-			};
-			let batch = self.git_log.extract_window(scope)?;
-			if let Some(refs) = batch.refs {
-				self.cancel_search();
-				self.search = LogSearch::Off;
-				self.list.replace_log(
-					refs,
-					batch.commits,
-					batch.preview,
-				);
-			} else {
-				self.list.refresh_extend_data(batch.commits);
-			}
+			self.update_view()?;
+		}
+		Ok(())
+	}
 
-			if self.list.is_graph_visible()
-				&& !self.list.is_graph_ready()
-			{
-				self.update_graph_rows();
-			}
+	// Receiving the end of a slow walk must not start another ref scan.
+	fn update_view(&mut self) -> Result<()> {
+		let scope = if self.list.is_graph_visible() {
+			LogScope::AllRefs
+		} else {
+			LogScope::Head
+		};
+		let batch = self.git_log.extract_window(scope)?;
+		if let Some(refs) = batch.refs {
+			self.cancel_search();
+			self.search = LogSearch::Off;
+			self.list.replace_log(refs, batch.commits, batch.preview);
+		} else {
+			self.list.refresh_extend_data(batch.commits);
+		}
 
-			if self.commit_details.is_visible() {
-				let commit = self.selected_commit();
-				let tags = self.selected_commit_tags(commit.as_ref());
+		if self.list.is_graph_visible() && !self.list.is_graph_ready()
+		{
+			self.update_graph_rows();
+		}
 
-				self.commit_details.set_commits(
-					commit.map(CommitFilesParams::from),
-					tags.as_ref(),
-				)?;
-			}
+		if self.commit_details.is_visible() {
+			let commit = self.selected_commit();
+			let tags = self.selected_commit_tags(commit.as_ref());
+
+			self.commit_details.set_commits(
+				commit.map(CommitFilesParams::from),
+				tags.as_ref(),
+			)?;
 		}
 
 		Ok(())
@@ -197,11 +198,11 @@ impl Revlog {
 		if self.visible {
 			match ev {
 				AsyncGitNotification::CommitFiles
-				| AsyncGitNotification::Log => self.update()?,
+				| AsyncGitNotification::Log => self.update_view()?,
 				AsyncGitNotification::CommitFilter => {
 					self.update_search_state();
 					if !self.is_search_pending() {
-						self.update()?;
+						self.update_view()?;
 					}
 				}
 				_ => (),
@@ -469,14 +470,14 @@ impl Component for Revlog {
 			let event_used = self.list.event(ev)?;
 
 			if event_used.is_consumed() {
-				self.update()?;
+				self.update_view()?;
 				return Ok(EventState::Consumed);
 			}
 
 			if self.commit_details.is_visible() {
 				let details_used = self.commit_details.event(ev)?;
 				if details_used.is_consumed() {
-					self.update()?;
+					self.update_view()?;
 					return Ok(EventState::Consumed);
 				}
 			}
@@ -485,7 +486,7 @@ impl Component for Revlog {
 				if key_match(k, self.key_config.keys.log_toggle_graph)
 				{
 					self.list.toggle_graph();
-					self.update()?;
+					self.update_view()?;
 					return Ok(EventState::Consumed);
 				} else if key_match(
 					k,
@@ -503,7 +504,7 @@ impl Component for Revlog {
 							"Jump to HEAD",
 							self.list.select_commit(id)
 						);
-						self.update()?;
+						self.update_view()?;
 					}
 					return Ok(EventState::Consumed);
 				} else if key_match(k, self.key_config.keys.enter) {
@@ -511,7 +512,7 @@ impl Component for Revlog {
 					if self.commit_details.is_visible() {
 						self.commit_details.clear_focus();
 					}
-					self.update()?;
+					self.update_view()?;
 					return Ok(EventState::Consumed);
 				} else if key_match(
 					k,
@@ -522,7 +523,7 @@ impl Component for Revlog {
 					} else if self.can_close_search() {
 						self.list.set_highlighting(None);
 						self.search = LogSearch::Off;
-						self.update()?;
+						self.update_view()?;
 					}
 					return Ok(EventState::Consumed);
 				} else if key_match(k, self.key_config.keys.copy) {
