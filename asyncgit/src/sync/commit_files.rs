@@ -8,7 +8,6 @@ use crate::{
 };
 use git2::{Diff, Repository};
 use scopetime::scope_time;
-use std::collections::HashSet;
 
 /// struct containing a new and an old version
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
@@ -89,13 +88,7 @@ fn files_diff<'a>(
 			None,
 		)
 	} else {
-		get_commit_diff(
-			repo,
-			id,
-			None,
-			None,
-			Some(&get_stashes(repo_path)?.into_iter().collect()),
-		)
+		get_commit_diff(repo, id, None, None, Some(repo_path))
 	}
 }
 
@@ -160,7 +153,7 @@ pub(crate) fn get_commit_diff<'a>(
 	id: CommitId,
 	pathspec: Option<String>,
 	options: Option<DiffOptions>,
-	stashes: Option<&HashSet<CommitId>>,
+	stash_repo: Option<&RepoPath>,
 ) -> Result<Diff<'a>> {
 	// scope_time!("get_commit_diff");
 
@@ -192,16 +185,20 @@ pub(crate) fn get_commit_diff<'a>(
 		Some(&mut opts),
 	)?;
 
-	if stashes.is_some_and(|stashes| stashes.contains(&id)) {
-		if let Ok(untracked_commit) = commit.parent_id(2) {
+	// Only stashes including untracked files have a third parent. Avoid
+	// opening the stash reflog for every ordinary commit and file preview.
+	if let Some(path) =
+		stash_repo.filter(|_| commit.parent_count() >= 3)
+	{
+		if get_stashes(path)?.contains(&id) {
+			let untracked = commit.parent_id(2)?;
 			let untracked_diff = get_commit_diff(
 				repo,
-				CommitId::new(untracked_commit),
+				CommitId::new(untracked),
 				pathspec,
 				options,
-				stashes,
+				None,
 			)?;
-
 			diff.merge(&untracked_diff)?;
 		}
 	}
