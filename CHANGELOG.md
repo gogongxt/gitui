@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## [v3.0] - 2026-12-24
+
+The fork has been rebuilt on [upstream GitUI](https://github.com/gitui-org/gitui/commit/d7214eccb3cac52ce3f8d9ca18f218671821eeee), including the [streaming graph from PR #2890](https://github.com/gitui-org/gitui/pull/2890). This release uses a new development branch. Existing checkouts do not need to rewrite their Git history to install the binaries.
+
+### Log and commit details
+* Open Log with `2`. The graph includes unmerged branches, remote-tracking refs and tagged histories. Hash, date and author precede the graph. First-parent commits are flush left; other histories are indented even when graph lanes are reused.
+* `Alt+p` switches between the all-refs graph and plain HEAD history. `Alt+h` selects HEAD without switching branches. Explicit `log_toggle_graph` overrides in existing keymaps remain in effect.
+* Search by subject or commit ID. Browse normally and jump to matches with `Ctrl+p` / `Ctrl+n` or your distinct popup navigation bindings. Rewording a commit outside HEAD history is rejected before a rebase starts.
+* `Enter` now shows aggregate line counts next to Files, e.g. `Files: 3 (+12 -4)`. Merge totals use the first parent. Narrow panels preserve room for subjects by shortening long ref labels.
+
+### Performance on large repositories
+* Avoid duplicate startup refreshes and unnecessary reads of HEAD for hidden popups. Skip diffs for clean panes and restrict small worktree diffs to literal changed paths.
+* Decode a bounded window of commit metadata, avoid fetching parent objects just for their IDs, and reuse unchanged ref decorations. Log view switches reuse the history already loaded.
+
+### Fork features retained
+* `Alt+p` in Diff cycles unified, side-by-side and optional `delta` previews. `e` opens the editor at the selected new-file line.
+* Open the HEAD reflog with `6`. In the stash list, `Enter` previews an entry, `a` applies it and `p` pops it after confirmation.
+* Includes multiline commit drafts, partial staging of new files, branch tracking, configurable layouts, file previews and push confirmations.
+
 ### Added
 * support x509 commit signing [[@kaden-l-nelson](https://github.com/kaden-l-nelson)] ([#2514](https://github.com/gitui-org/gitui/issues/2514))
 * commit log graph visualizing branch topology [[@philocalyst](https://github.com/philocalyst)]
@@ -14,18 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 * use [tombi](https://github.com/tombi-toml/tombi) for all toml file formatting
 * open the external editor from the status diff view [[@WaterWhisperer](https://github.com/WaterWhisperer)] ([#2805](https://github.com/gitui-org/gitui/issues/2805))
-* automatically convert spaces to dashes when creating or renaming a branch [[@pbouillon]](https//pbouillon.github.io)] ([#2916](https://github.com/gitui-org/gitui/pull/2916))
+* automatically convert spaces to dashes when creating or renaming a branch [[@pbouillon](https://github.com/pbouillon)] ([#2916](https://github.com/gitui-org/gitui/pull/2916))
 * support rewording non-HEAD commits when `commit.gpgsign` is enabled (gpg format only) [[@guerinoni](https://github.com/guerinoni)] ([#2959](https://github.com/gitui-org/gitui/pull/2959))
 
 ### Fixes
 * crash when opening submodule ([#2895](https://github.com/gitui-org/gitui/issues/2895))
 * when staging the last file in a directory, the first item after the directory is no longer skipped [[@Tillerino](https://github.com/Tillerino)] ([#2748](https://github.com/gitui-org/gitui/issues/2748))
 * index-out-of-bounds panic when unstaging lines near the end of a diff ([#2953](https://github.com/gitui-org/gitui/issues/2953))
-
-### Fork notes
-* In Log, press `Alt+p` to switch between the graph of all refs and the plain list of commits reachable from `HEAD` (including merged branches). In search results, use the arrow keys to browse and `Ctrl+p` / `Ctrl+n` to jump between matches. Distinct `popup_up` / `popup_down` bindings override these jump keys.
-* Use `Alt+p` in a diff to cycle through unified, side-by-side and optional `delta` previews. `e` opens the editor at the selected new-file line.
-* Open the HEAD reflog with `6`. In the stash list, `Enter` previews an entry, `a` applies it and `p` pops it after confirmation.
 
 ## [v2.15] - 2026-07-22
 

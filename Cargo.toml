@@ -1,13 +1,14 @@
 [package]
 name = "gitui"
-version = "0.28.1"
+version = "3.0.0"
+publish = false
 authors = ["extrawurst <mail@rusticorn.com>"]
 description = "blazing fast terminal-ui for git"
 edition = "2021"
 rust-version = "1.88"
 exclude = [".github/*", ".vscode/*", "assets/*"]
-homepage = "https://github.com/gitui-org/gitui"
-repository = "https://github.com/gitui-org/gitui"
+homepage = "https://github.com/gogongxt/gitui"
+repository = "https://github.com/gogongxt/gitui"
 readme = "README.md"
 license = "MIT"
 categories = ["command-line-utilities"]
