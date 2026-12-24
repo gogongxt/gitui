@@ -8,9 +8,9 @@
 //! Ignored by default, because it needs a checkout to point at:
 //!
 //! ```text
-//! git -C <repo> rev-list --parents --topo-order --max-count=20000 HEAD > /tmp/parents
-//! GITUI_GRAPH_PARENTS=/tmp/parents cargo test -p asyncgit \
-//!     graph::walker::real_repository -- --ignored --nocapture
+//! git -C <repo> rev-list --parents --topo-order --all > "$TMPDIR/parents"
+//! GITUI_GRAPH_PARENTS="$TMPDIR/parents" GITUI_GRAPH_HEAD=$(git -C <repo> rev-parse HEAD) \
+//!   cargo nextest run -p asyncgit --locked --run-ignored only holds_every_invariant
 //! ```
 use crate::graph::harness::Scene;
 use crate::sync::CommitId;
@@ -18,7 +18,7 @@ use std::collections::HashSet;
 
 #[test]
 #[ignore = "needs GITUI_GRAPH_PARENTS; see the module docs"]
-fn holds_every_invariant() {
+fn holds_every_invariant() -> crate::error::Result<()> {
 	let path = std::env::var("GITUI_GRAPH_PARENTS").expect(
 		"set GITUI_GRAPH_PARENTS to a rev-list --parents output file",
 	);
@@ -39,6 +39,33 @@ fn holds_every_invariant() {
 
 	let total = history.len();
 	assert!(total > 0, "the repository history is empty");
-	Scene::walk_ids(history, HashSet::new(), HashSet::new(), None);
+	let head = std::env::var("GITUI_GRAPH_HEAD")
+		.ok()
+		.as_deref()
+		.map(CommitId::from_str_unchecked)
+		.transpose()?;
+	let scene = Scene::walk_ids(
+		history,
+		HashSet::new(),
+		HashSet::new(),
+		head,
+	);
+	if let Some(head) = head {
+		assert!(scene.ids.contains(&head));
+		let mut next = Some(head);
+		for (i, row) in scene.rows.iter().enumerate() {
+			let mainline = Some(scene.ids[i]) == next;
+			assert_eq!(row.is_mainline, mainline, "row {i}");
+			assert_eq!(
+				usize::from(row.commit_lane) == 0,
+				mainline,
+				"row {i}"
+			);
+			if mainline {
+				next = scene.parents[i].first().copied();
+			}
+		}
+	}
 	eprintln!("{total} commits drawn; every invariant holds");
+	Ok(())
 }

@@ -14,8 +14,8 @@ pub enum DeltaOp {
 		index: usize,
 		slot: Option<LaneSlot>,
 	},
-	/// Append a new rightmost column, holding `slot`.
-	Push { slot: LaneSlot },
+	/// The initial column can be vacant until HEAD is reached.
+	Push { slot: Option<LaneSlot> },
 	/// Drop the rightmost column, which is always vacant.
 	Pop,
 }
@@ -24,7 +24,7 @@ impl DeltaOp {
 	fn apply(self, state: &mut Vec<Option<LaneSlot>>) {
 		match self {
 			Self::Set { index, slot } => state[index] = slot,
-			Self::Push { slot } => state.push(Some(slot)),
+			Self::Push { slot } => state.push(slot),
 			Self::Pop => {
 				let removed = state.pop();
 				debug_assert_eq!(removed, Some(None));
@@ -60,9 +60,19 @@ pub struct Buffer {
 
 	/// The [`DeltaOp`]s recorded so far for the commit in flight.
 	pending_delta: Vec<DeltaOp>,
+
+	pending_head: Option<CommitAlias>,
 }
 
 impl Buffer {
+	/// A blank column is not a parent edge. Only real children of HEAD
+	/// should draw a line down to it.
+	pub(super) fn reserve_head(&mut self, head: CommitAlias) {
+		debug_assert!(self.current.is_empty());
+		self.pending_head = Some(head);
+		self.record(DeltaOp::Push { slot: None });
+	}
+
 	/// Place a commit and route its optional second parent, reusing
 	/// an existing lane before reserving another column.
 	pub fn update(
@@ -93,30 +103,33 @@ impl Buffer {
 		new_chunk: LaneSlot,
 		alias: CommitAlias,
 	) -> usize {
-		// Prefer a lane whose current occupant awaits this chunk's
-		// commit as its primary parent, then the leftmost column the
-		// row above leaves blank, and only then a new column. All
-		// three land the chunk somewhere no open lane is drawn, so
-		// nothing already on screen has to move. Settled root columns
-		// remain occupied: stacking an unrelated commit directly below
-		// a root would look like a parent edge.
-		let target = lane_awaiting_parent(&self.current, alias)
-			.or_else(|| self.first_empty_lane())
-			.unwrap_or(self.current.len());
+		// HEAD closes incoming side lanes rather than inheriting one.
+		// Its first parents then naturally follow the leftmost edge.
+		let target = if self.pending_head == Some(alias) {
+			self.pending_head = None;
+			0
+		} else {
+			lane_awaiting_parent(&self.current, alias)
+				.or_else(|| self.first_empty_lane())
+				.unwrap_or(self.current.len())
+		};
 
+		let slot = Some(new_chunk);
 		if target < self.current.len() {
 			self.record(DeltaOp::Set {
 				index: target,
-				slot: Some(new_chunk),
+				slot,
 			});
 		} else {
-			self.record(DeltaOp::Push { slot: new_chunk });
+			self.record(DeltaOp::Push { slot });
 		}
 		target
 	}
 
 	fn first_empty_lane(&self) -> Option<usize> {
-		self.current.iter().position(Option::is_none)
+		let start = usize::from(self.pending_head.is_some());
+		(start..self.current.len())
+			.find(|&i| self.current[i].is_none())
 	}
 
 	fn consume_alias_in_other_chunks(
@@ -154,15 +167,12 @@ impl Buffer {
 		merge_lane: usize,
 		parent: UnwalkedAlias,
 	) {
-		let slot = LaneSlot::Reserved { parent };
+		let slot = Some(LaneSlot::Reserved { parent });
 		let reusable = (merge_lane + 1..self.current.len())
 			.find(|&index| self.current[index].is_none());
 
 		match reusable {
-			Some(index) => self.record(DeltaOp::Set {
-				index,
-				slot: Some(slot),
-			}),
+			Some(index) => self.record(DeltaOp::Set { index, slot }),
 			None => self.record(DeltaOp::Push { slot }),
 		}
 	}

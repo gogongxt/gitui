@@ -147,11 +147,7 @@ impl AsyncLog {
 		// along in `entries`, so folding a commit into the graph is
 		// pure in-memory work.
 		for (id, parents) in &entries[processed..needed_end] {
-			walker.process_with_head(
-				*id,
-				parents,
-				Some(id) == head_id,
-			);
+			walker.process_with_head(*id, parents, head_id);
 		}
 
 		Some(walker.compute_rows(
@@ -542,6 +538,68 @@ mod tests {
 	};
 
 	#[test]
+	fn incoming_lane_waits_for_head_in_a_later_batch() -> Result<()> {
+		use smallvec::smallvec;
+		let tip =
+			CommitId::from_str_unchecked(&format!("{:040x}", 1))?;
+		let head =
+			CommitId::from_str_unchecked(&format!("{:040x}", 2))?;
+		let (tx, _rx) = unbounded();
+		let log = AsyncLog::new(".".into(), &tx, None);
+		let mut refs = LogRefs::default();
+		refs.head = Some(crate::sync::Head {
+			name: "refs/heads/main".into(),
+			id: head,
+		});
+		let graph = |ids: &[CommitId], start| {
+			log.get_graph_rows(
+				ids,
+				start,
+				&[tip, head].into(),
+				&Default::default(),
+				Some(&head),
+			)
+			.ok_or_else(|| {
+				crate::Error::Generic("missing graph".into())
+			})
+		};
+		let mut batch = 0;
+		AsyncLog::walk_loop(
+			|out, _| {
+				batch += 1;
+				match batch {
+					1 => out.push((tip, smallvec![head])),
+					2 => {
+						let (_, ids) =
+							log.extract_batch(LogScope::AllRefs)?;
+						assert_eq!(ids, [tip]);
+						let first = graph(&ids, 0)?;
+						assert_eq!(first[0].lanes[0], None);
+						assert_eq!(
+							usize::from(first[0].commit_lane),
+							1
+						);
+						out.push((head, smallvec![]));
+					}
+					_ => (),
+				}
+				Ok(out.len())
+			},
+			&log.current,
+			&log.background,
+			&tx,
+			Some(Arc::new(refs)),
+		)?;
+		let (_, ids) = log.extract_batch(LogScope::AllRefs)?;
+		assert_eq!(ids, [head]);
+		let second = graph(&ids, 1)?;
+		assert_eq!(second[0].branches, [(0.into(), 1.into())]);
+		assert_eq!(graph(&[tip, head], 0)?[1], second[0]);
+		assert_eq!(log.extract_batch(LogScope::Head)?.1, [head]);
+		Ok(())
+	}
+
+	#[test]
 	fn switching_scope_tracks_all_merge_parents_across_batches(
 	) -> Result<()> {
 		use smallvec::smallvec;
@@ -733,6 +791,14 @@ mod tests {
 			rows.iter().map(|r| r.is_mainline).collect::<Vec<_>>(),
 			[false, true, true]
 		);
+		assert_eq!(
+			rows.iter()
+				.map(|r| usize::from(r.commit_lane))
+				.collect::<Vec<_>>(),
+			[1, 0, 0]
+		);
+		assert!(rows[1].branches.is_empty());
+		assert_eq!(rows[2].branches, [(0.into(), 1.into())]);
 		repo.find_reference("refs/heads/experiment/wishlist")?
 			.delete()?;
 		let (refs, remaining) = scan(&log)?;
@@ -792,6 +858,23 @@ mod tests {
 			refs.head.as_ref().map(|h| h.name.as_str()),
 			Some("HEAD")
 		);
+		let head = CommitId::from(detached);
+		let rows = log
+			.get_graph_rows(
+				&ids,
+				0,
+				&[head, remote.into()].into(),
+				&Default::default(),
+				Some(&head),
+			)
+			.ok_or_else(|| {
+				crate::Error::Generic("missing graph".into())
+			})?;
+		for (row, &id) in rows.iter().zip(&ids) {
+			assert_eq!(row.is_mainline, id == head);
+			assert_eq!(usize::from(row.commit_lane) == 0, id == head);
+			assert!(row.branches.is_empty());
+		}
 		assert_eq!(refs.remote[&remote.into()], ["origin/topic"]);
 		assert_eq!(refs.tags.len(), 1);
 		let tags = &refs.tags[&tagged.into()];
@@ -827,6 +910,19 @@ mod tests {
 		let (refs, ids) = scan(&log)?;
 		assert!(refs.expect("other branch").head.is_none());
 		assert_eq!(ids, [CommitId::from(root)]);
+		let rows = log
+			.get_graph_rows(
+				&ids,
+				0,
+				&[ids[0]].into(),
+				&Default::default(),
+				None,
+			)
+			.ok_or_else(|| {
+				crate::Error::Generic("missing graph".into())
+			})?;
+		assert_eq!(rows[0].lane_count(), 1);
+		assert!(!rows[0].is_mainline);
 		assert!(log.extract_batch(LogScope::Head)?.1.is_empty());
 		branch.delete()?;
 		let (refs, ids) = scan(&log)?;

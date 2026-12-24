@@ -339,16 +339,53 @@ fn unwalked_parents_keep_their_lanes_open() {
 }
 
 #[test]
-fn head_lane_is_dotted_in_any_column() {
-	// HEAD is not guaranteed to sit on the leftmost lane, so the
-	// dotted segment has to follow the lane heading for it.
+fn ahead_of_head_joins_the_first_parent_lane_at_head() {
+	let scene = Scene::walk_marked(
+		&[(1, &[2]), (2, &[3]), (3, &[4]), (4, &[])],
+		&[1, 3],
+		&[],
+		Some(3),
+	);
+	scene.assert_drawing(&["  *", "  o", "*━┛", "o"]);
+	assert_eq!(
+		scene.rows.iter().map(|r| r.is_mainline).collect::<Vec<_>>(),
+		[false, false, true, true]
+	);
+	assert!(!scene.rows[2].is_merge);
+	scene.assert_fully_settled();
+}
+
+#[test]
+fn head_can_close_a_side_lane_and_merge_on_the_same_row() {
+	Scene::walk_marked(
+		&[(1, &[2]), (2, &[3, 4]), (3, &[5]), (4, &[5]), (5, &[])],
+		&[1, 2],
+		&[],
+		Some(2),
+	)
+	.assert_drawing(&["  *", "M━┻━┓", "o   ┃", "┃   o", "o━━━┛"]);
+}
+
+#[test]
+fn unrelated_roots_above_head_do_not_join_it() {
+	Scene::walk_marked(
+		&[(1, &[2]), (2, &[]), (3, &[4]), (4, &[])],
+		&[1, 3],
+		&[],
+		Some(3),
+	)
+	.assert_drawing(&["  *", "  o", "*", "o"]);
+}
+
+#[test]
+fn side_lane_heading_for_head_stays_dotted_until_it_joins() {
 	Scene::walk_marked(
 		&[(1, &[3]), (2, &[4]), (3, &[5]), (4, &[5]), (5, &[])],
 		&[],
 		&[],
 		Some(4),
 	)
-	.assert_drawing(&["o", "┃ o", "o ╏", "┃ o", "o━┛"]);
+	.assert_drawing(&["  o", "  ┃ o", "  o ╏", "o━┃━┛", "o━┛"]);
 }
 
 #[test]
@@ -367,12 +404,12 @@ fn merging_head_dots_only_the_lane_heading_for_head() {
 		Some(4),
 	)
 	.assert_drawing(&[
-		"o",
-		"┣━M",
-		"╏ ┃ o",
-		"o ┃ ┃",
-		"┃ o ┃",
-		"o━┻━┛",
+		"  o",
+		"  ┣━M",
+		"  ╏ ┃ o",
+		"o━┛ ┃ ┃",
+		"┃   o ┃",
+		"o━━━┻━┛",
 	]);
 }
 
@@ -445,6 +482,20 @@ fn windows_decompress_across_checkpoint_boundaries() {
 		scene.walker.buffer.checkpoints.len() >= 2,
 		"expected the walk to take checkpoints"
 	);
+}
+
+#[test]
+fn head_after_two_checkpoints_replays_with_its_closing_corner() {
+	let scene = Scene::walk_ids(
+		(1..=202).map(|i| (oid(i), vec![oid(i + 1)])),
+		HashSet::from([oid(1), oid(201)]),
+		HashSet::new(),
+		Some(oid(201)),
+	);
+	let drawing = scene.drawing();
+	assert_eq!(drawing[0], "  *");
+	assert!(drawing[1..200].iter().all(|line| line == "  o"));
+	assert_eq!(&drawing[200..], &["*━┛", "o"]);
 }
 
 #[test]

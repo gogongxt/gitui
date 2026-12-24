@@ -116,7 +116,8 @@ impl GraphWalker {
 		self.process_with_head(
 			commit_id,
 			parents,
-			self.processed_commit_count() == 0,
+			(self.processed_commit_count() == 0)
+				.then_some(&commit_id),
 		);
 	}
 
@@ -124,8 +125,15 @@ impl GraphWalker {
 		&mut self,
 		commit_id: CommitId,
 		parents: &[CommitId],
-		is_head: bool,
+		head: Option<&CommitId>,
 	) {
+		let is_head = head == Some(&commit_id);
+		if self.processed_commit_count() == 0 {
+			if let Some(head) = head.filter(|_| !is_head) {
+				self.buffer
+					.reserve_head(self.oids.get_or_insert(head));
+			}
+		}
 		let commit_alias = self.oids.get_or_insert(&commit_id);
 
 		// Mark the commit walked before resolving its parents, so that
@@ -558,10 +566,7 @@ impl GraphWalker {
 			return Cell::default();
 		}
 
-		// Dot the segment of any lane, not just lane 0, that is
-		// heading toward HEAD: HEAD is not guaranteed to sit on the
-		// leftmost lane, e.g. once earlier lanes have closed and a
-		// later one has taken their place.
+		// A side lane can be heading for HEAD before it joins lane zero.
 		let is_dotted =
 			head_alias.is_some() && chunk.awaits() == head_alias;
 

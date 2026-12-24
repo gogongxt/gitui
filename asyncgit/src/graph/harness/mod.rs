@@ -103,7 +103,15 @@ impl Scene {
 		let mut snapshots = Vec::new();
 
 		for (commit, commit_parents) in history {
-			walker.process(commit, &commit_parents);
+			if head.is_some() {
+				walker.process_with_head(
+					commit,
+					&commit_parents,
+					head.as_ref(),
+				);
+			} else {
+				walker.process(commit, &commit_parents);
+			}
 			snapshots.push(walker.buffer.current.clone());
 			row_of.entry(commit).or_insert(ids.len());
 			ids.push(commit);
@@ -373,7 +381,9 @@ impl Scene {
 						);
 						columns[column] = slot.is_some();
 					}
-					DeltaOp::Push { .. } => columns.push(true),
+					DeltaOp::Push { slot } => {
+						columns.push(slot.is_some())
+					}
 					DeltaOp::Pop => {
 						assert_eq!(
 							columns.pop(),

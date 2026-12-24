@@ -41,8 +41,8 @@ impl LaneSlot {
 	}
 }
 
-/// The first lane already heading for `parent`. Placement, reservation,
-/// and bridge routing must all choose the same lane.
+/// The first lane already heading for `parent`. A vacant HEAD column
+/// does not count: merge bridges must join an actual parent edge.
 pub(super) fn lane_awaiting_parent(
 	lanes: &[Option<LaneSlot>],
 	parent: CommitAlias,
