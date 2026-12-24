@@ -351,12 +351,14 @@ impl AsyncLog {
 	) -> Result<()> {
 		// Resolve GIT_DIR and linked worktrees once for both the refs and the walk.
 		let mut repo = gix_repo(repo_path)?;
-		let refs =
-			LogRefs::read(&git2::Repository::open(repo.git_dir())?)?;
 		let previous = arc_current.lock()?.completed_refs.clone();
-		if previous.as_deref() == Some(&refs) {
+		let Some(refs) = LogRefs::read_changed(
+			&git2::Repository::open(repo.git_dir())?,
+			previous.as_deref(),
+		)?
+		else {
 			return Ok(());
-		}
+		};
 
 		let mut walker = LogWalkerWithoutFilter::from_tips(
 			&mut repo,
@@ -681,6 +683,12 @@ mod tests {
 		for id in [root.id(), detached, remote, tagged] {
 			assert!(ids.contains(&id.into()));
 		}
+		assert_eq!(scan(&log)?, (None, vec![]));
+		repo.tag("release", &object, &sig, "revised", true)?;
+		let (refs, _) = scan(&log)?;
+		assert!(refs.expect("retagged").tags[&tagged.into()]
+			.iter()
+			.any(|t| t.annotation.as_deref() == Some("revised")));
 		Ok(())
 	}
 
