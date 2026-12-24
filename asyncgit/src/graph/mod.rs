@@ -134,9 +134,16 @@ impl ConnectionType {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[allow(
+	clippy::struct_excessive_bools,
+	reason = "Ancestry, parent count and refs are independent commit properties"
+)]
 pub struct GraphRow {
 	/// Which lane index this commit sits on
 	pub commit_lane: LaneIndex,
+
+	/// On the first-parent chain of the log tip, independent of lane placement.
+	pub is_mainline: bool,
 
 	/// Whether Git reports more than one parent for this commit
 	pub is_merge: bool,

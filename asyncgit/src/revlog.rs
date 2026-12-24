@@ -2,8 +2,9 @@ use crate::{
 	error::Result,
 	graph::{GraphRow, GraphWalker},
 	sync::{
-		gix_repo, repo, CommitId, LogWalker, LogWalkerWithoutFilter,
-		RepoPath, SharedCommitFilterFn, WalkEntry,
+		gix_repo, repo, CommitId, LogRefs, LogWalker,
+		LogWalkerWithoutFilter, RepoPath, SharedCommitFilterFn,
+		WalkEntry,
 	},
 	AsyncGitNotification, Error,
 };
@@ -30,28 +31,39 @@ pub enum FetchStatus {
 	Started,
 }
 
-///
-pub struct AsyncLogResult {
-	///
-	pub commits: Vec<CommitId>,
-	///
-	pub duration: Duration,
+/// Which commits the log presents from the same topological walk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogScope {
+	/// Include all commit-valued references.
+	AllRefs,
+	/// Include every ancestor of HEAD, following all parents of merges.
+	Head,
 }
+
+#[derive(Default)]
+struct AsyncLogResult {
+	completed_refs: Option<Arc<LogRefs>>,
+	refs: Option<Arc<LogRefs>>,
+	delivered_scope: Option<LogScope>,
+	on_head: Vec<bool>,
+	last_check: Option<Instant>,
+	commits: Vec<CommitId>,
+	duration: Duration,
+	// The graph consumes parent links lazily, even after the UI drains the IDs.
+	entries: Vec<WalkEntry>,
+	walker: GraphWalker,
+}
+
 /// Drives the background commit-log walker and exposes graph rows.
 pub struct AsyncLog {
 	current: Arc<Mutex<AsyncLogResult>>,
-	current_head: Arc<Mutex<Option<CommitId>>>,
+	current_head: Mutex<Option<CommitId>>,
 	sender: Sender<AsyncGitNotification>,
 	pending: Arc<AtomicBool>,
 	background: Arc<AtomicBool>,
 	filter: Option<SharedCommitFilterFn>,
 	partial_extract: AtomicBool,
 	repo: RepoPath,
-	/// All commits collected by the background thread, in walk order,
-	/// together with their parents. The graph walker reads these
-	/// lazily, only as far as the viewport requires.
-	walk_entries: Arc<Mutex<Vec<WalkEntry>>>,
-	graph_walker: Arc<Mutex<GraphWalker>>,
 }
 
 static LIMIT_COUNT: usize = 3000;
@@ -67,18 +79,13 @@ impl AsyncLog {
 	) -> Self {
 		Self {
 			repo,
-			current: Arc::new(Mutex::new(AsyncLogResult {
-				commits: Vec::new(),
-				duration: Duration::default(),
-			})),
-			current_head: Arc::new(Mutex::new(None)),
+			current: Arc::default(),
+			current_head: Mutex::new(None),
 			sender: sender.clone(),
 			pending: Arc::new(AtomicBool::new(false)),
 			background: Arc::new(AtomicBool::new(false)),
 			filter,
 			partial_extract: AtomicBool::new(false),
-			walk_entries: Arc::new(Mutex::new(Vec::new())),
-			graph_walker: Arc::new(Mutex::new(GraphWalker::new())),
 		}
 	}
 
@@ -99,26 +106,41 @@ impl AsyncLog {
 	) -> Option<Vec<GraphRow>> {
 		let needed_end = global_start + commit_slice.len();
 
-		let mut walker = self.graph_walker.lock().ok()?;
-
+		let mut current = self.current.lock().ok()?;
+		let AsyncLogResult {
+			walker,
+			entries,
+			delivered_scope,
+			..
+		} = &mut *current;
+		if *delivered_scope != Some(LogScope::AllRefs) {
+			return None;
+		}
+		// A new walk can replace the graph between extracting a batch and drawing it.
+		if !entries
+			.get(global_start..needed_end)?
+			.iter()
+			.map(|(id, _)| id)
+			.eq(commit_slice)
 		{
-			let entries = self.walk_entries.lock().ok()?;
-			if entries.len() < needed_end {
-				return None;
-			}
+			return None;
+		}
 
-			// the walker may already be ahead of the requested range
-			// (you know, scrolling up), so only feed it entries
-			// we know it is yet to have seen
-			let processed =
-				walker.processed_commit_count().min(needed_end);
+		// the walker may already be ahead of the requested range
+		// (you know, scrolling up), so only feed it entries
+		// we know it is yet to have seen
+		let processed =
+			walker.processed_commit_count().min(needed_end);
 
-			// Parents were already decoded by the walk and are carried
-			// along in `entries`, so folding a commit into the graph is
-			// pure in-memory work.
-			for (id, parents) in &entries[processed..needed_end] {
-				walker.process(*id, parents);
-			}
+		// Parents were already decoded by the walk and are carried
+		// along in `entries`, so folding a commit into the graph is
+		// pure in-memory work.
+		for (id, parents) in &entries[processed..needed_end] {
+			walker.process_with_head(
+				*id,
+				parents,
+				Some(id) == head_id,
+			);
 		}
 
 		Some(walker.compute_rows(
@@ -165,11 +187,44 @@ impl AsyncLog {
 
 	///
 	pub fn extract_items(&self) -> Result<Vec<CommitId>> {
+		Ok(self.extract_batch(LogScope::AllRefs)?.1)
+	}
+
+	/// A change of refs or scope replaces the list; subsequent batches append.
+	pub fn extract_batch(
+		&self,
+		scope: LogScope,
+	) -> Result<(Option<Arc<LogRefs>>, Vec<CommitId>)> {
 		self.partial_extract.store(true, Ordering::Relaxed);
-		let list = &mut self.current.lock()?.commits;
-		let result = list.clone();
-		list.clear();
-		Ok(result)
+		let mut current = self.current.lock()?;
+		let mut commits = std::mem::take(&mut current.commits);
+		if current.refs.is_none() {
+			return Ok((None, commits));
+		}
+		let previous = current.delivered_scope.replace(scope);
+		let replace = previous != Some(scope);
+		let refs = current.refs.as_ref().filter(|_| replace).cloned();
+		if scope == LogScope::Head {
+			let start = if replace {
+				0
+			} else {
+				current.entries.len() - commits.len()
+			};
+			commits.clear();
+			commits.extend(
+				current.entries[start..]
+					.iter()
+					.zip(&current.on_head[start..])
+					.filter_map(|(entry, &reachable)| {
+						reachable.then_some(entry.0)
+					}),
+			);
+		} else if previous == Some(LogScope::Head) && replace {
+			commits.clear();
+			commits
+				.extend(current.entries.iter().map(|entry| entry.0));
+		}
+		Ok((refs, commits))
 	}
 
 	///
@@ -188,61 +243,70 @@ impl AsyncLog {
 	}
 
 	///
-	fn current_head(&self) -> Result<Option<CommitId>> {
-		Ok(*self.current_head.lock()?)
-	}
-
-	///
-	fn head_changed(&self) -> Result<bool> {
-		if let Ok(head) = repo(&self.repo)?.head() {
-			return Ok(
-				head.target() != self.current_head()?.map(Into::into)
-			);
-		}
-		Ok(false)
-	}
-
-	///
 	pub fn fetch(&self) -> Result<FetchStatus> {
-		self.background.store(false, Ordering::Relaxed);
-
+		let resumed = self.background.swap(false, Ordering::Relaxed);
 		if self.is_pending() {
 			return Ok(FetchStatus::Pending);
 		}
 
-		if !self.head_changed()? {
-			return Ok(FetchStatus::NoChange);
+		if self.filter.is_some() {
+			let head = repo(&self.repo)?
+				.head()
+				.ok()
+				.and_then(|r| r.target())
+				.map(CommitId::new);
+			let mut current_head = self.current_head.lock()?;
+			if head == *current_head {
+				return Ok(FetchStatus::NoChange);
+			}
+			*current_head = head;
+			self.current.lock()?.commits.clear();
+			self.partial_extract.store(false, Ordering::Relaxed);
+			if head.is_none() {
+				return Ok(FetchStatus::NoChange);
+			}
+		} else {
+			let mut current = self.current.lock()?;
+			if !resumed
+				&& current.last_check.is_some_and(|time| {
+					time.elapsed() < Duration::from_secs(2)
+				}) {
+				return Ok(FetchStatus::NoChange);
+			}
+			current.last_check = Some(Instant::now());
 		}
-
 		self.pending.store(true, Ordering::Relaxed);
-
-		self.clear()?;
-
 		let arc_current = Arc::clone(&self.current);
 		let sender = self.sender.clone();
 		let arc_pending = Arc::clone(&self.pending);
 		let arc_background = Arc::clone(&self.background);
-		let arc_walk_entries = Arc::clone(&self.walk_entries);
 		let filter = self.filter.clone();
 		let repo_path = self.repo.clone();
 
-		if let Ok(head) = repo(&self.repo)?.head() {
-			*self.current_head.lock()? =
-				head.target().map(CommitId::new);
-		}
-
 		rayon_core::spawn(move || {
 			scope_time!("async::revlog");
-
-			Self::fetch_helper(
-				&repo_path,
-				&arc_current,
-				&arc_background,
-				&sender,
-				&arc_walk_entries,
-				filter,
-			)
-			.expect("failed to fetch");
+			let result = filter.map_or_else(
+				|| {
+					Self::fetch_helper_without_filter(
+						&repo_path,
+						&arc_current,
+						&arc_background,
+						&sender,
+					)
+				},
+				|filter| {
+					Self::fetch_helper_with_filter(
+						&repo_path,
+						&arc_current,
+						&arc_background,
+						&sender,
+						filter,
+					)
+				},
+			);
+			if let Err(err) = result {
+				log::error!("log walk failed: {err}");
+			}
 
 			arc_pending.store(false, Ordering::Relaxed);
 
@@ -250,36 +314,6 @@ impl AsyncLog {
 		});
 
 		Ok(FetchStatus::Started)
-	}
-
-	fn fetch_helper(
-		repo_path: &RepoPath,
-		arc_current: &Arc<Mutex<AsyncLogResult>>,
-		arc_background: &Arc<AtomicBool>,
-		sender: &Sender<AsyncGitNotification>,
-		arc_walk_entries: &Arc<Mutex<Vec<WalkEntry>>>,
-		filter: Option<SharedCommitFilterFn>,
-	) -> Result<()> {
-		filter.map_or_else(
-			|| {
-				Self::fetch_helper_without_filter(
-					repo_path,
-					arc_current,
-					arc_background,
-					sender,
-					arc_walk_entries,
-				)
-			},
-			|filter| {
-				Self::fetch_helper_with_filter(
-					repo_path,
-					arc_current,
-					arc_background,
-					sender,
-					filter,
-				)
-			},
-		)
 	}
 
 	/// A filtered walk yields a disconnected subset of the history,
@@ -314,18 +348,28 @@ impl AsyncLog {
 		arc_current: &Arc<Mutex<AsyncLogResult>>,
 		arc_background: &Arc<AtomicBool>,
 		sender: &Sender<AsyncGitNotification>,
-		arc_walk_entries: &Arc<Mutex<Vec<WalkEntry>>>,
 	) -> Result<()> {
-		let mut repo: gix::Repository = gix_repo(repo_path)?;
-		let mut walker =
-			LogWalkerWithoutFilter::new(&mut repo, LIMIT_COUNT)?;
+		// Resolve GIT_DIR and linked worktrees once for both the refs and the walk.
+		let mut repo = gix_repo(repo_path)?;
+		let refs =
+			LogRefs::read(&git2::Repository::open(repo.git_dir())?)?;
+		let previous = arc_current.lock()?.completed_refs.clone();
+		if previous.as_deref() == Some(&refs) {
+			return Ok(());
+		}
+
+		let mut walker = LogWalkerWithoutFilter::from_tips(
+			&mut repo,
+			LIMIT_COUNT,
+			refs.tips(),
+		)?;
 
 		Self::walk_loop(
 			|out| walker.read(out),
 			arc_current,
 			arc_background,
 			sender,
-			Some(arc_walk_entries),
+			Some(Arc::new(refs)),
 		)?;
 
 		log::trace!("revlog visited: {}", walker.visited());
@@ -333,37 +377,65 @@ impl AsyncLog {
 		Ok(())
 	}
 
-	/// Drives `read` in batches, publishing every batch's commit ids
-	/// to `arc_current` and, when given, moving the full entries,
-	/// both ids and parents; into `walk_entries` for the graph.
+	/// Publish a new ref snapshot and its first batch atomically, including empty histories.
 	fn walk_loop(
 		mut read: impl FnMut(&mut Vec<WalkEntry>) -> Result<usize>,
 		arc_current: &Arc<Mutex<AsyncLogResult>>,
 		arc_background: &Arc<AtomicBool>,
 		sender: &Sender<AsyncGitNotification>,
-		walk_entries: Option<&Mutex<Vec<WalkEntry>>>,
+		refs: Option<Arc<LogRefs>>,
 	) -> Result<()> {
-		let start_time = Instant::now();
+		let start = Instant::now();
 		let mut entries = Vec::with_capacity(LIMIT_COUNT);
-
-		while read(&mut entries)? > 0 {
-			// publish
-			let mut current = arc_current.lock()?;
-			current.commits.extend(entries.iter().map(|&(id, _)| id));
-			current.duration = start_time.elapsed();
-
-			if let Some(arc_walk_entries) = walk_entries {
-				arc_walk_entries.lock()?.append(&mut entries);
+		let mut first = true;
+		let mut frontier = HashSet::new();
+		if let Some(head) =
+			refs.as_ref().and_then(|r| r.head.as_ref())
+		{
+			frontier.insert(head.id);
+		}
+		let mut on_head = Vec::with_capacity(LIMIT_COUNT);
+		loop {
+			let done = read(&mut entries)? == 0;
+			if refs.is_some() {
+				// Children precede parents, so only the unvisited frontier crosses batches.
+				on_head.extend(entries.iter().map(
+					|(id, parents)| {
+						let reachable = frontier.remove(id);
+						if reachable {
+							frontier.extend(parents.iter().copied());
+						}
+						reachable
+					},
+				));
 			}
-			entries.clear();
-
+			let mut current = arc_current.lock()?;
+			if first && refs.is_some() {
+				current.completed_refs = None;
+				current.refs.clone_from(&refs);
+				current.delivered_scope = None;
+				current.on_head.clear();
+				current.walker = GraphWalker::new();
+				current.entries.clear();
+				current.commits.clear();
+			}
+			current.duration = start.elapsed();
+			if done {
+				current.completed_refs = refs;
+				return Ok(());
+			}
+			first = false;
+			current.commits.extend(entries.iter().map(|&(id, _)| id));
+			if refs.is_some() {
+				current.entries.append(&mut entries);
+				current.on_head.append(&mut on_head);
+			} else {
+				entries.clear();
+			}
+			drop(current);
 			Self::notify(sender);
 			thread::sleep(Self::pause(arc_background));
 		}
-
-		arc_current.lock()?.duration = start_time.elapsed();
-
-		Ok(())
 	}
 
 	/// The pause between batches
@@ -375,19 +447,8 @@ impl AsyncLog {
 		}
 	}
 
-	fn clear(&self) -> Result<()> {
-		self.current.lock()?.commits.clear();
-		*self.current_head.lock()? = None;
-		self.partial_extract.store(false, Ordering::Relaxed);
-		self.walk_entries.lock()?.clear();
-		*self.graph_walker.lock()? = GraphWalker::new();
-		Ok(())
-	}
-
 	fn notify(sender: &Sender<AsyncGitNotification>) {
-		sender
-			.send(AsyncGitNotification::Log)
-			.expect("error sending");
+		let _ = sender.send(AsyncGitNotification::Log);
 	}
 }
 
@@ -395,7 +456,6 @@ impl AsyncLog {
 mod tests {
 	use std::sync::atomic::AtomicBool;
 	use std::sync::{Arc, Mutex};
-	use std::time::Duration;
 
 	use crossbeam_channel::unbounded;
 	use serial_test::serial;
@@ -405,7 +465,248 @@ mod tests {
 	use crate::sync::RepoPath;
 	use crate::AsyncLog;
 
-	use super::AsyncLogResult;
+	use super::{
+		AsyncLogResult, CommitId, LogRefs, LogScope, Result,
+	};
+
+	#[test]
+	fn switching_scope_tracks_all_merge_parents_across_batches(
+	) -> Result<()> {
+		use smallvec::smallvec;
+		let [other, head, left, right, root] =
+			[1, 2, 3, 4, 5].map(|i| {
+				CommitId::from_str_unchecked(&format!("{i:040}"))
+					.expect("test ID")
+			});
+		let (tx, _rx) = unbounded();
+		let log = AsyncLog::new(".".into(), &tx, None);
+		let mut refs = LogRefs::default();
+		refs.head = Some(crate::sync::Head {
+			name: "refs/heads/main".into(),
+			id: head,
+		});
+		let mut batch = 0;
+		AsyncLog::walk_loop(
+			|out| {
+				batch += 1;
+				match batch {
+					1 => out.extend([
+						(other, smallvec![root]),
+						(head, smallvec![left, right]),
+					]),
+					2 => {
+						assert_eq!(
+							log.extract_batch(LogScope::AllRefs)?.1,
+							[other, head]
+						);
+						let (refs, commits) =
+							log.extract_batch(LogScope::Head)?;
+						assert!(refs.is_some());
+						assert_eq!(commits, [head]);
+						out.extend([
+							(left, smallvec![root]),
+							(right, smallvec![root]),
+						]);
+					}
+					3 => {
+						assert_eq!(
+							log.extract_batch(LogScope::Head)?,
+							(None, vec![left, right])
+						);
+						out.push((root, smallvec![]));
+					}
+					_ => (),
+				}
+				Ok(out.len())
+			},
+			&log.current,
+			&log.background,
+			&tx,
+			Some(Arc::new(refs)),
+		)?;
+		let (refs, commits) = log.extract_batch(LogScope::AllRefs)?;
+		assert!(refs.is_some());
+		assert_eq!(commits, [other, head, left, right, root]);
+		assert_eq!(
+			log.extract_batch(LogScope::Head)?.1,
+			[head, left, right, root]
+		);
+		assert_eq!(
+			log.extract_batch(LogScope::Head)?,
+			(None, vec![])
+		);
+		Ok(())
+	}
+
+	fn scan(
+		log: &AsyncLog,
+	) -> Result<(Option<Arc<LogRefs>>, Vec<CommitId>)> {
+		AsyncLog::fetch_helper_without_filter(
+			&log.repo,
+			&log.current,
+			&log.background,
+			&log.sender,
+		)?;
+		log.extract_batch(super::LogScope::AllRefs)
+	}
+
+	#[test]
+	#[serial]
+	fn all_refs_tracks_newer_unmerged_branch_without_moving_head(
+	) -> Result<()> {
+		let (dir, repo) = repo_init()?;
+		let (tx, _rx) = unbounded();
+		let log = AsyncLog::new(
+			RepoPath::Path(dir.path().into()),
+			&tx,
+			None,
+		);
+		let root = repo.head()?.peel_to_commit()?;
+		let tree = root.tree()?;
+		let sig = repo.signature()?;
+		let head = repo
+			.commit(
+				Some("HEAD"),
+				&sig,
+				&sig,
+				"mainline",
+				&tree,
+				&[&root],
+			)?
+			.into();
+		let root_id = root.id().into();
+		let (_, first) = scan(&log)?;
+		assert_eq!(first, [head, root_id]);
+		assert_eq!(scan(&log)?, (None, vec![]));
+
+		let later = git2::Signature::new(
+			"name",
+			"email",
+			&git2::Time::new(sig.when().seconds() + 60, 0),
+		)?;
+		let topic = repo
+			.commit(
+				Some("refs/heads/experiment/wishlist"),
+				&later,
+				&later,
+				"unmerged",
+				&tree,
+				&[&root],
+			)?
+			.into();
+		let (refs, ids) = scan(&log)?;
+		let refs = refs.expect("new branch");
+		assert_eq!(refs.local[&topic], ["experiment/wishlist"]);
+		assert_eq!(refs.head.as_ref().map(|h| h.id), Some(head));
+		assert_eq!(ids, [topic, head, root_id]);
+		let rows = log
+			.get_graph_rows(
+				&ids,
+				0,
+				&[topic, head].into(),
+				&Default::default(),
+				Some(&head),
+			)
+			.expect("graph");
+		assert_eq!(
+			rows.iter().map(|r| r.is_mainline).collect::<Vec<_>>(),
+			[false, true, true]
+		);
+		repo.find_reference("refs/heads/experiment/wishlist")?
+			.delete()?;
+		let (refs, remaining) = scan(&log)?;
+		assert!(refs.is_some());
+		assert_eq!(remaining, first);
+		assert!(log
+			.get_graph_rows(
+				&ids,
+				0,
+				&Default::default(),
+				&Default::default(),
+				Some(&head)
+			)
+			.is_none());
+		Ok(())
+	}
+
+	#[test]
+	#[serial]
+	fn all_refs_includes_detached_head_remote_and_tag_only_roots_once(
+	) -> Result<()> {
+		let (dir, repo) = repo_init()?;
+		let (tx, _rx) = unbounded();
+		let log = AsyncLog::new(
+			RepoPath::Path(dir.path().into()),
+			&tx,
+			None,
+		);
+		let root = repo.head()?.peel_to_commit()?;
+		let tree = root.tree()?;
+		let sig = repo.signature()?;
+		let commit =
+			|name| repo.commit(None, &sig, &sig, name, &tree, &[]);
+		let remote = commit("remote")?;
+		repo.reference(
+			"refs/remotes/origin/topic",
+			remote,
+			false,
+			"remote",
+		)?;
+		repo.reference_symbolic(
+			"refs/remotes/origin/HEAD",
+			"refs/remotes/origin/topic",
+			false,
+			"alias",
+		)?;
+		let tagged = commit("tagged")?;
+		let object = repo.find_object(tagged, None)?;
+		repo.tag("release", &object, &sig, "notes", false)?;
+		repo.tag_lightweight("alias", &object, false)?;
+		repo.tag_lightweight("tree", tree.as_object(), false)?;
+		let detached = commit("detached")?;
+		repo.set_head_detached(detached)?;
+		let (refs, ids) = scan(&log)?;
+		let refs = refs.expect("initial snapshot");
+		assert_eq!(
+			refs.head.as_ref().map(|h| h.name.as_str()),
+			Some("HEAD")
+		);
+		assert_eq!(refs.remote[&remote.into()], ["origin/topic"]);
+		assert_eq!(refs.tags.len(), 1);
+		let tags = &refs.tags[&tagged.into()];
+		assert_eq!(tags.len(), 2);
+		assert!(tags.iter().any(|t| t.name == "release"
+			&& t.annotation.as_deref() == Some("notes")));
+		assert_eq!(ids.len(), 4);
+		for id in [root.id(), detached, remote, tagged] {
+			assert!(ids.contains(&id.into()));
+		}
+		Ok(())
+	}
+
+	#[test]
+	#[serial]
+	fn all_refs_with_unborn_head_and_empty_history() -> Result<()> {
+		let (dir, repo) = repo_init()?;
+		let (tx, _rx) = unbounded();
+		let log = AsyncLog::new(
+			RepoPath::Path(dir.path().into()),
+			&tx,
+			None,
+		);
+		let mut branch = repo.head()?;
+		let root = branch.peel_to_commit()?.id();
+		repo.set_head("refs/heads/unborn")?;
+		let (refs, ids) = scan(&log)?;
+		assert!(refs.expect("other branch").head.is_none());
+		assert_eq!(ids, [CommitId::from(root)]);
+		assert!(log.extract_batch(LogScope::Head)?.1.is_empty());
+		branch.delete()?;
+		let (refs, ids) = scan(&log)?;
+		assert!(refs.expect("empty snapshot").tips().is_empty());
+		assert!(ids.is_empty());
+		Ok(())
+	}
 
 	#[test]
 	#[serial]
@@ -423,19 +724,15 @@ mod tests {
 		let subdir_path: RepoPath =
 			subdir.as_os_str().to_str().unwrap().into();
 
-		let arc_current = Arc::new(Mutex::new(AsyncLogResult {
-			commits: Vec::new(),
-			duration: Duration::default(),
-		}));
+		let arc_current =
+			Arc::new(Mutex::new(AsyncLogResult::default()));
 		let arc_background = Arc::new(AtomicBool::new(false));
-		let arc_walk_entries = Arc::new(Mutex::new(Vec::new()));
 
 		let result = AsyncLog::fetch_helper_without_filter(
 			&subdir_path,
 			&arc_current,
 			&arc_background,
 			&tx_git,
-			&arc_walk_entries,
 		);
 
 		assert_eq!(result.unwrap(), ());
@@ -453,12 +750,9 @@ mod tests {
 		let empty_path: RepoPath =
 			empty_dir.path().to_str().unwrap().into();
 
-		let arc_current = Arc::new(Mutex::new(AsyncLogResult {
-			commits: Vec::new(),
-			duration: Duration::default(),
-		}));
+		let arc_current =
+			Arc::new(Mutex::new(AsyncLogResult::default()));
 		let arc_background = Arc::new(AtomicBool::new(false));
-		let arc_walk_entries = Arc::new(Mutex::new(Vec::new()));
 
 		std::env::set_var("GIT_DIR", git_dir);
 
@@ -468,7 +762,6 @@ mod tests {
 			&arc_current,
 			&arc_background,
 			&tx_git,
-			&arc_walk_entries,
 		);
 
 		std::env::remove_var("GIT_DIR");

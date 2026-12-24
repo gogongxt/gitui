@@ -136,6 +136,7 @@ pub struct KeysList {
 	pub goto_line: GituiKeyEvent,
 	pub diff_mode_toggle: GituiKeyEvent,
 	pub log_toggle_graph: GituiKeyEvent,
+	pub log_jump_head: GituiKeyEvent,
 }
 
 #[rustfmt::skip]
@@ -241,7 +242,8 @@ impl Default for KeysList {
 			newline: GituiKeyEvent::new(KeyCode::Enter,  KeyModifiers::empty()),
 			goto_line: GituiKeyEvent::new(KeyCode::Char('L'),  KeyModifiers::SHIFT),
 			diff_mode_toggle: GituiKeyEvent::new(KeyCode::Char('p'),  KeyModifiers::ALT),
-			log_toggle_graph: GituiKeyEvent::new(KeyCode::Char('g'),  KeyModifiers::empty()),
+			log_toggle_graph: GituiKeyEvent::new(KeyCode::Char('p'),  KeyModifiers::ALT),
+			log_jump_head: GituiKeyEvent::new(KeyCode::Char('h'), KeyModifiers::ALT),
 		}
 	}
 }
@@ -265,17 +267,7 @@ impl KeysList {
 		let mut keys_list = Self::default();
 		if let Ok(f) = File::open(file) {
 			match ron::de::from_reader::<_, KeysListPatch>(f) {
-				Ok(patch) => {
-					// Older Vim presets reserve g for Home and predate the graph.
-					if patch.log_toggle_graph.is_none()
-						&& patch.home
-							== Some(keys_list.log_toggle_graph)
-					{
-						keys_list.log_toggle_graph.modifiers =
-							KeyModifiers::ALT;
-					}
-					keys_list.apply(patch);
-				}
+				Ok(patch) => keys_list.apply(patch),
 				Err(e) => {
 					log::error!("KeysList parse error: {e}");
 				}
@@ -300,10 +292,14 @@ mod tests {
 		let patch = ron::de::from_reader(f)
 			.expect("vim style config format incorrect");
 		keys_list.apply(patch);
+		assert_eq!(
+			keys_list.log_toggle_graph,
+			keys_list.diff_mode_toggle
+		);
 	}
 
 	#[test]
-	fn legacy_vim_home_does_not_hide_graph_toggle() {
+	fn legacy_vim_home_inherits_alt_p_graph_toggle() {
 		let mut file = NamedTempFile::new().expect("create keymap");
 		writeln!(
 			file,
@@ -313,7 +309,7 @@ mod tests {
 		let keys = KeysList::init(file.path().to_path_buf());
 		assert_eq!(
 			keys.log_toggle_graph,
-			GituiKeyEvent::new(KeyCode::Char('g'), KeyModifiers::ALT)
+			GituiKeyEvent::new(KeyCode::Char('p'), KeyModifiers::ALT)
 		);
 	}
 

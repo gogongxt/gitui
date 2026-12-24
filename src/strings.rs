@@ -330,9 +330,8 @@ pub fn confirm_title_push() -> String {
 pub fn confirm_msg_push(branch_ref: &str) -> String {
 	format!("Confirm push to branch '{branch_ref}' ?")
 }
-pub fn log_title(_key_config: &SharedKeyConfig) -> String {
-	"Commit".to_string()
-}
+pub const LOG_GRAPH_TITLE: &str = "Commits · All refs";
+pub const LOG_HEAD_TITLE: &str = "Commits · HEAD";
 pub fn file_log_title(
 	file_path: &str,
 	selected: usize,
@@ -1710,6 +1709,16 @@ pub mod commands {
 		)
 	}
 
+	pub fn log_jump_head(
+		key_config: &SharedKeyConfig,
+	) -> CommandText {
+		CommandText::new(
+			format!("HEAD [{}]", key_config.get_hint(key_config.keys.log_jump_head)),
+			"jump to the checked-out commit without changing branches",
+			CMD_GROUP_LOG,
+		)
+	}
+
 	pub fn log_toggle_graph(
 		key_config: &SharedKeyConfig,
 	) -> CommandText {
@@ -1718,7 +1727,7 @@ pub mod commands {
 				"Toggle Graph [{}]",
 				key_config.get_hint(key_config.keys.log_toggle_graph),
 			),
-			"toggle commit graph",
+			"switch between the all-refs graph and HEAD history",
 			CMD_GROUP_LOG,
 		)
 	}

@@ -23,6 +23,10 @@ struct CommitFacts {
 	/// Already folded into the buffer; cannot be awaited by a new lane.
 	processed: bool,
 
+	is_mainline: bool,
+	/// The commit-time walk can visit a shared ancestor before its mainline child.
+	first_parent: Option<CommitAlias>,
+
 	/// Derived from Git's parent count, independently of drawable edges.
 	is_merge: bool,
 
@@ -109,6 +113,19 @@ impl GraphWalker {
 		commit_id: CommitId,
 		parents: &[CommitId],
 	) {
+		self.process_with_head(
+			commit_id,
+			parents,
+			self.processed_commit_count() == 0,
+		);
+	}
+
+	pub(crate) fn process_with_head(
+		&mut self,
+		commit_id: CommitId,
+		parents: &[CommitId],
+		is_head: bool,
+	) {
 		let commit_alias = self.oids.get_or_insert(&commit_id);
 
 		// Mark the commit walked before resolving its parents, so that
@@ -120,10 +137,24 @@ impl GraphWalker {
 		let [first_parent, second_parent] =
 			self.drawable_parents(parents);
 
-		let second = second_parent.map(|second| *second);
+		let first = parents.first().and_then(|id| self.oids.get(id));
 		let facts = self.facts_mut(commit_alias);
 		facts.is_merge = parents.len() > 1;
-		facts.second_parent = second;
+		facts.first_parent = first;
+		facts.second_parent = second_parent.map(|second| *second);
+		facts.is_mainline |= is_head;
+
+		if facts.is_mainline {
+			let mut next = first;
+			while let Some(alias) = next {
+				let parent = self.facts_mut(alias);
+				if parent.is_mainline {
+					break;
+				}
+				parent.is_mainline = true;
+				next = parent.first_parent;
+			}
+		}
 
 		self.buffer
 			.update(commit_alias, first_parent, second_parent);
@@ -428,6 +459,7 @@ impl GraphWalker {
 
 		GraphRow {
 			commit_lane: LaneIndex::from(commit_lane.unwrap_or(0)),
+			is_mainline: facts.is_mainline,
 			is_merge,
 			is_branch_tip,
 			is_stash,

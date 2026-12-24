@@ -37,6 +37,7 @@ impl StashList {
 			list: CommitList::new(
 				env,
 				&strings::stashlist_title(&env.key_config),
+				false,
 			),
 			commit_details: CommitDetailsComponent::new(env),
 			queue: env.queue.clone(),

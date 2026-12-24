@@ -9,16 +9,13 @@ use crate::{
 	queue::{InternalEvent, Queue},
 	strings::{self, symbol},
 	try_or_popup,
-	ui::style::{SharedTheme, Theme},
+	ui::style::SharedTheme,
 	ui::{calc_scroll_top, draw_scrollbar, Orientation},
 };
 use anyhow::Result;
 use asyncgit::{
 	graph::{ConnectionType, GraphRow},
-	sync::{
-		self, checkout_commit, BranchDetails, BranchInfo, CommitId,
-		RepoPathRef, Tags,
-	},
+	sync::{self, checkout_commit, CommitId, LogRefs, RepoPathRef},
 };
 use chrono::{DateTime, Local};
 use crossterm::event::Event;
@@ -33,15 +30,12 @@ use ratatui::{
 };
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::{
-	cell::Cell, cmp, collections::BTreeMap, rc::Rc, time::Instant,
-};
+use std::{cell::Cell, cmp, rc::Rc, sync::Arc, time::Instant};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 const ELEMENTS_PER_LINE: usize = 9;
 const SLICE_SIZE: usize = 1200;
-/// Fixed-width author column. Keeps the author→message gap stable
-/// regardless of pane width (e.g. before/after opening the details pane).
-const AUTHOR_WIDTH: usize = 18;
 
 const GRAPH_COLORS: &[Color] = &[
 	Color::Blue,
@@ -52,7 +46,7 @@ const GRAPH_COLORS: &[Color] = &[
 	Color::Red,
 ];
 
-/// Renders the commit log with a side-bar graph.
+/// Renders the log with a graph between the author and the subject.
 pub struct CommitList {
 	repo: RepoPathRef,
 	title: Box<str>,
@@ -66,9 +60,7 @@ pub struct CommitList {
 	/// `self.marked[].1` is the commit id of the marked commit.
 	marked: Vec<(usize, CommitId)>,
 	scroll_state: (Instant, f32),
-	tags: Option<Tags>,
-	local_branches: BTreeMap<CommitId, Vec<BranchInfo>>,
-	remote_branches: BTreeMap<CommitId, Vec<BranchInfo>>,
+	refs: Arc<LogRefs>,
 	current_size: Cell<Option<(u16, u16)>>,
 	scroll_top: Cell<usize>,
 	/// When set, the next draw centers the selection in the viewport
@@ -84,7 +76,11 @@ pub struct CommitList {
 
 impl CommitList {
 	///
-	pub fn new(env: &Environment, title: &str) -> Self {
+	pub fn new(
+		env: &Environment,
+		title: &str,
+		show_graph: bool,
+	) -> Self {
 		Self {
 			repo: env.repo.clone(),
 			items: ItemBatch::default(),
@@ -94,9 +90,7 @@ impl CommitList {
 			commits: IndexSet::new(),
 			highlights: None,
 			scroll_state: (Instant::now(), 0_f32),
-			tags: None,
-			local_branches: BTreeMap::default(),
-			remote_branches: BTreeMap::default(),
+			refs: Arc::default(),
 			current_size: Cell::new(None),
 			scroll_top: Cell::new(0),
 			center_next_scroll: Cell::new(false),
@@ -104,9 +98,13 @@ impl CommitList {
 			queue: env.queue.clone(),
 			key_config: env.key_config.clone(),
 			title: title.into(),
-			show_graph: true,
+			show_graph,
 			graph_col_width: Cell::new(0),
 		}
+	}
+
+	pub const fn toggle_graph(&mut self) {
+		self.show_graph = !self.show_graph;
 	}
 
 	/// Whether the commit graph column is currently visible.
@@ -131,26 +129,31 @@ impl CommitList {
 		self.items.set_graph_rows(rows);
 	}
 
-	///
-	pub const fn tags(&self) -> Option<&Tags> {
-		self.tags.as_ref()
+	pub fn refs(&self) -> &LogRefs {
+		&self.refs
 	}
 
-	///
-	pub fn clear(&mut self) {
+	pub fn replace_log(
+		&mut self,
+		refs: Arc<LogRefs>,
+		commits: Vec<CommitId>,
+	) {
+		let previous = self.selected_entry().map(|e| e.id);
+		self.refs = refs;
 		self.items.clear();
-		self.commits.clear();
+		self.commits = commits.into_iter().collect();
+		self.selection = previous
+			.and_then(|id| self.commits.get_index_of(&id))
+			.unwrap_or(0);
+		self.marked.clear();
 		self.match_positions.clear();
+		self.highlights = None;
+		self.fetch_commits();
 	}
 
 	///
 	pub fn copy_items(&self) -> Vec<CommitId> {
 		self.commits.iter().copied().collect_vec()
-	}
-
-	///
-	pub fn set_tags(&mut self, tags: Tags) {
-		self.tags = Some(tags);
 	}
 
 	///
@@ -225,62 +228,12 @@ impl CommitList {
 	}
 
 	///
-	pub const fn local_branches(
-		&self,
-	) -> &std::collections::BTreeMap<CommitId, Vec<BranchInfo>> {
-		&self.local_branches
-	}
-
-	///
-	pub const fn remote_branches(
-		&self,
-	) -> &std::collections::BTreeMap<CommitId, Vec<BranchInfo>> {
-		&self.remote_branches
-	}
-
-	///
-	pub fn set_local_branches(
-		&mut self,
-		local_branches: Vec<BranchInfo>,
-	) {
-		self.local_branches.clear();
-
-		for local_branch in local_branches {
-			self.local_branches
-				.entry(local_branch.top_commit)
-				.or_default()
-				.push(local_branch);
-		}
-
-		// branch tips and head are baked into graph rows
-		self.items.graph_ready = false;
-	}
-
-	///
-	pub fn set_remote_branches(
-		&mut self,
-		remote_branches: Vec<BranchInfo>,
-	) {
-		self.remote_branches.clear();
-
-		for remote_branch in remote_branches {
-			self.remote_branches
-				.entry(remote_branch.top_commit)
-				.or_default()
-				.push(remote_branch);
-		}
-
-		// branch tips are baked into graph rows
-		self.items.graph_ready = false;
-	}
-
-	///
 	pub fn set_commits(&mut self, commits: IndexSet<CommitId>) {
 		if commits != self.commits {
 			self.items.clear();
 			self.commits = commits;
 			self.index_matches(0);
-			self.fetch_commits(false);
+			self.fetch_commits();
 		}
 	}
 
@@ -297,7 +250,7 @@ impl CommitList {
 		let selection_max = self.selection_max();
 
 		if self.needs_data(selection, selection_max) || new_commits {
-			self.fetch_commits(false);
+			self.fetch_commits();
 		}
 	}
 
@@ -324,7 +277,7 @@ impl CommitList {
 			self.selection = closest;
 		}
 
-		self.fetch_commits(true);
+		self.fetch_commits();
 	}
 
 	///
@@ -333,10 +286,11 @@ impl CommitList {
 
 		if let Some(index) = index {
 			self.selection = index;
-
+			self.center_next_scroll.set(true);
+			self.fetch_commits();
 			Ok(())
 		} else {
-			anyhow::bail!("Could not select commit. It might not be loaded yet or it might be on a different branch.");
+			anyhow::bail!("Commit is not in the loaded history yet.");
 		}
 	}
 
@@ -505,7 +459,7 @@ impl CommitList {
 	fn build_graph_spans<'a>(
 		row: &'a GraphRow,
 		graph_col_width: usize,
-		empty_lanes: &std::collections::HashSet<usize>,
+		empty_lanes: &HashSet<usize>,
 	) -> Vec<Span<'a>> {
 		let mut spans = Vec::new();
 
@@ -534,30 +488,24 @@ impl CommitList {
 		spans
 	}
 
-	#[allow(clippy::too_many_arguments)]
 	fn get_entry_to_add<'a>(
 		&self,
 		e: &'a LogEntry,
 		selected: bool,
-		tags: Option<String>,
-		local_branches: Option<String>,
-		remote_branches: Option<String>,
-		theme: &Theme,
 		width: usize,
 		now: DateTime<Local>,
 		marked: Option<bool>,
-		empty_lanes: &std::collections::HashSet<usize>,
+		empty_lanes: &HashSet<usize>,
 	) -> Line<'a> {
 		let mut txt: Vec<Span> = Vec::with_capacity(
 			ELEMENTS_PER_LINE + if marked.is_some() { 2 } else { 0 },
 		);
 
-		if self.show_graph {
-			self.add_graph_spans(e, &mut txt, empty_lanes);
-		}
-
-		let normal = !self.items.highlighting()
-			|| (self.items.highlighting() && e.highlighted);
+		let theme = &self.theme;
+		let normal = self
+			.highlights
+			.as_ref()
+			.is_none_or(|ids| ids.contains(&e.id));
 
 		let splitter = Span::styled(
 			Cow::from(symbol::EMPTY_SPACE),
@@ -581,57 +529,6 @@ impl CommitList {
 			txt.push(splitter.clone());
 		}
 
-		Self::add_entry_details(
-			e,
-			&mut txt,
-			selected,
-			normal,
-			theme,
-			width,
-			now,
-			tags,
-			local_branches,
-			remote_branches,
-			&splitter,
-		);
-
-		Line::from(txt)
-	}
-
-	fn add_graph_spans<'a>(
-		&self,
-		e: &'a LogEntry,
-		txt: &mut Vec<Span<'a>>,
-		empty_lanes: &std::collections::HashSet<usize>,
-	) {
-		if let Some(ref row) = e.graph {
-			txt.extend(Self::build_graph_spans(
-				row,
-				self.graph_col_width.get(),
-				empty_lanes,
-			));
-		} else {
-			txt.push(Span::raw(
-				" ".repeat(self.graph_col_width.get()),
-			));
-		}
-		txt.push(Span::raw(" "));
-	}
-
-	#[allow(clippy::too_many_arguments)]
-	fn add_entry_details<'a>(
-		e: &'a LogEntry,
-		txt: &mut Vec<Span<'a>>,
-		selected: bool,
-		normal: bool,
-		theme: &Theme,
-		width: usize,
-		now: DateTime<Local>,
-		tags: Option<String>,
-		local_branches: Option<String>,
-		remote_branches: Option<String>,
-		splitter: &Span<'a>,
-	) {
 		let (
 			style_hash,
 			style_time,
@@ -657,44 +554,119 @@ impl CommitList {
 		txt.push(Span::styled(Cow::from(&*e.hash_short), style_hash));
 		txt.push(splitter.clone());
 
-		// commit timestamp
-		txt.push(Span::styled(
-			Cow::from(e.time_to_string(now)),
-			style_time,
-		));
+		let (time, author_width) = match width {
+			0..=72 => (e.time.format("%m-%d").to_string(), 8),
+			73..=109 => (e.time_to_string(now), 12),
+			_ => (e.time.format("%Y-%m-%d %H:%M:%S").to_string(), 14),
+		};
+		txt.push(Span::styled(time, style_time));
 		txt.push(splitter.clone());
 
-		let author = string_width_align(&e.author, AUTHOR_WIDTH);
+		let author = string_width_align(&e.author, author_width);
 
 		// commit author
 		txt.push(Span::styled(author, style_author));
 		txt.push(splitter.clone());
 
-		// commit tags
-		if let Some(tags) = tags {
-			txt.push(splitter.clone());
-			txt.push(Span::styled(tags, style_tags));
+		if self.show_graph {
+			self.add_graph_spans(e, &mut txt, empty_lanes);
 		}
-
-		if let Some(local_branches) = local_branches {
-			txt.push(splitter.clone());
-			txt.push(Span::styled(local_branches, style_branches));
+		let mut message_width = width.saturating_sub(
+			txt.iter().map(Span::width).sum::<usize>() + 1,
+		);
+		if let Some(row) = e
+			.graph
+			.as_ref()
+			.filter(|r| self.show_graph && !r.is_mainline)
+		{
+			let indent =
+				Self::message_indent(row, empty_lanes, message_width);
+			txt.push(Span::styled(" ".repeat(indent), style_msg));
+			message_width -= indent;
 		}
-		if let Some(remote_branches) = remote_branches {
+		// Leave room for the subject and its separator, even with many refs on a tip.
+		for (index, (label, style)) in
+			self.labels(e.id, style_branches, style_tags).enumerate()
+		{
+			let budget = message_width.saturating_sub(11);
+			if budget < 6 || (index > 0 && label.width() > budget) {
+				break;
+			}
+			let label = Self::fit_label(label, budget);
+			message_width -= label.width() + 1;
 			txt.push(splitter.clone());
-			txt.push(Span::styled(remote_branches, style_branches));
+			txt.push(Span::styled(label, style));
 		}
-
-		txt.push(splitter.clone());
-
-		let message_width =
-			width.saturating_sub(txt.iter().map(Span::width).sum());
+		txt.push(splitter);
 
 		// commit msg
 		txt.push(Span::styled(
 			format!("{:message_width$}", e.msg),
 			style_msg,
 		));
+		Line::from(txt)
+	}
+
+	fn fit_label(label: String, budget: usize) -> String {
+		if label.width() <= budget {
+			return label;
+		}
+		let prefix =
+			if label.starts_with("{HEAD → ") || label == "{HEAD}" {
+				if budget < 12 {
+					return "{HEAD}".into();
+				}
+				"{HEAD → "
+			} else {
+				label.graphemes(true).next().unwrap_or_default()
+			};
+		let mut remaining = budget.saturating_sub(prefix.width() + 1);
+		if let Some((_, name)) = label.rsplit_once('/') {
+			if name.width() < remaining {
+				return format!("{prefix}…/{name}");
+			}
+		}
+		let mut start = label.len();
+		for (i, g) in label.grapheme_indices(true).rev() {
+			if g.width() > remaining {
+				break;
+			}
+			remaining -= g.width();
+			start = i;
+		}
+		format!("{prefix}…{}", &label[start..])
+	}
+
+	fn message_indent(
+		row: &GraphRow,
+		empty_lanes: &HashSet<usize>,
+		available: usize,
+	) -> usize {
+		let lane = usize::from(row.commit_lane);
+		let hidden =
+			empty_lanes.iter().filter(|&&index| index < lane).count();
+		// Only the first-parent chain is flush left, even if a side lane reuses column zero.
+		let depth = (lane - hidden).clamp(1, 4);
+		(depth * 4).min(available / 2)
+	}
+
+	fn add_graph_spans<'a>(
+		&self,
+		e: &'a LogEntry,
+		txt: &mut Vec<Span<'a>>,
+		empty_lanes: &HashSet<usize>,
+	) {
+		if let Some(ref row) = e.graph {
+			txt.extend(Self::build_graph_spans(
+				row,
+				self.graph_col_width.get(),
+				empty_lanes,
+			));
+		} else {
+			txt.push(Span::raw(
+				" ".repeat(self.graph_col_width.get()),
+			));
+		}
 	}
 
 	fn get_text(&self, height: usize, width: usize) -> Vec<Line<'_>> {
@@ -716,7 +688,7 @@ impl CommitList {
 				.max()
 				.unwrap_or(0);
 
-			let empty_lanes: std::collections::HashSet<usize> = (0..max_lane)
+			let empty_lanes: HashSet<usize> = (0..max_lane)
             .filter(|&index| {
                 view.clone().filter_map(|entry| entry.graph.as_ref()).all(|row| {
                     row.lanes.get(index).is_none_or(|conn| {
@@ -767,28 +739,6 @@ impl CommitList {
 			.take(height)
 			.enumerate()
 			.map(|(index, entry)| {
-				let tags = self
-					.tags
-					.as_ref()
-					.and_then(|t| t.get(&entry.id))
-					.map(|tags| {
-						tags.iter()
-							.map(|tag| format!("<{}>", tag.name))
-							.join(" ")
-					});
-
-				let local_branches = self
-					.local_branches
-					.get(&entry.id)
-					.map(|local_branch| {
-						local_branch
-							.iter()
-							.map(|branch| {
-								format!("{{{}}}", branch.name)
-							})
-							.join(" ")
-					});
-
 				let marked = any_marked
 					.then(|| self.is_marked(&entry.id))
 					.flatten();
@@ -796,10 +746,6 @@ impl CommitList {
 				self.get_entry_to_add(
 					entry,
 					index + self.scroll_top.get() == selection,
-					tags,
-					local_branches,
-					self.remote_branches_string(entry),
-					&self.theme,
 					width,
 					now,
 					marked,
@@ -809,47 +755,50 @@ impl CommitList {
 			.collect()
 	}
 
-	fn remote_branches_string(&self, e: &LogEntry) -> Option<String> {
-		self.remote_branches.get(&e.id).and_then(|remote_branches| {
-			let filtered_branches: Vec<_> = remote_branches
-				.iter()
-				.filter(|remote_branch| {
-					self.local_branches.get(&e.id).is_none_or(
-						|local_branch| {
-							local_branch.iter().any(|local_branch| {
-								let has_corresponding_local_branch =
-									match &local_branch.details {
-										BranchDetails::Local(
-											details,
-										) => details
-											.upstream
-											.as_ref()
-											.is_some_and(
-												|upstream| {
-													upstream.reference == remote_branch.reference
-												},
-											),
-										BranchDetails::Remote(_) => {
-											false
-										}
-									};
-
-								!has_corresponding_local_branch
-							})
-						},
-					)
-				})
-				.map(|remote_branch| {
-					format!("[{0}]", remote_branch.name)
-				})
-				.collect();
-
-			if filtered_branches.is_empty() {
-				None
-			} else {
-				Some(filtered_branches.join(" "))
-			}
-		})
+	fn labels(
+		&self,
+		id: CommitId,
+		branch: Style,
+		tag: Style,
+	) -> impl Iterator<Item = (String, Style)> + '_ {
+		let head = self.refs.head.as_ref().filter(|h| h.id == id);
+		let active =
+			head.and_then(|h| h.name.strip_prefix("refs/heads/"));
+		let label = head.map(|_| {
+			active.map_or_else(
+				|| "{HEAD}".into(),
+				|name| format!("{{HEAD → {name}}}"),
+			)
+		});
+		let branches = self
+			.refs
+			.local
+			.get(&id)
+			.into_iter()
+			.flatten()
+			.filter(move |name| Some(name.as_str()) != active)
+			.map(|name| format!("{{{name}}}"));
+		let tags = self
+			.refs
+			.tags
+			.get(&id)
+			.into_iter()
+			.flatten()
+			.map(move |t| (format!("<{}>", t.name), tag));
+		let other = self
+			.refs
+			.remote
+			.get(&id)
+			.into_iter()
+			.flatten()
+			.chain(self.refs.other.get(&id).into_iter().flatten())
+			.map(move |name| (format!("[{name}]"), branch));
+		label
+			.into_iter()
+			.chain(branches)
+			.map(move |name| (name, branch))
+			.chain(tags)
+			.chain(other)
 	}
 
 	fn relative_selection(&self) -> usize {
@@ -873,7 +822,7 @@ impl CommitList {
 			.unwrap_or_default()
 	}
 
-	fn fetch_commits(&mut self, force: bool) {
+	fn fetch_commits(&mut self) {
 		let want_min =
 			self.selection().saturating_sub(SLICE_SIZE / 2);
 		let commits = self.commits.len();
@@ -885,7 +834,7 @@ impl CommitList {
 			.index_offset_raw()
 			.is_some_and(|index| want_min == index);
 
-		if !index_in_sync || !self.is_list_in_sync() || force {
+		if !index_in_sync || !self.is_list_in_sync() {
 			let commits = sync::get_commits_info(
 				&self.repo.borrow(),
 				self.commits
@@ -901,11 +850,7 @@ impl CommitList {
 			);
 
 			if let Ok(commits) = commits {
-				self.items.set_items(
-					want_min,
-					commits,
-					self.highlights.as_ref(),
-				);
+				self.items.set_items(want_min, commits);
 			}
 		}
 	}
@@ -935,7 +880,11 @@ impl DrawableComponent for CommitList {
 
 		let title = format!(
 			"{} {}/{}",
-			self.title,
+			if self.show_graph {
+				strings::LOG_GRAPH_TITLE
+			} else {
+				&self.title
+			},
 			self.commits.len().saturating_sub(self.selection),
 			self.commits.len(),
 		);
@@ -1014,12 +963,6 @@ impl Component for CommitList {
 				) {
 					self.checkout();
 					true
-				} else if key_match(
-					k,
-					self.key_config.keys.log_toggle_graph,
-				) {
-					self.show_graph = !self.show_graph;
-					true
 				} else {
 					false
 				};
@@ -1047,11 +990,6 @@ impl Component for CommitList {
 			true,
 			true,
 		));
-		out.push(CommandInfo::new(
-			strings::commands::log_toggle_graph(&self.key_config),
-			true,
-			true,
-		));
 		CommandBlocking::PassingOn
 	}
 }
@@ -1069,14 +1007,12 @@ mod tests {
 				selection: 0,
 				match_positions: Vec::new(),
 				highlights: Option::None,
-				tags: Option::None,
+				refs: Arc::default(),
 				items: ItemBatch::default(),
 				commits: IndexSet::default(),
 				marked: Vec::default(),
 				scroll_top: Cell::default(),
 				center_next_scroll: Cell::default(),
-				local_branches: BTreeMap::default(),
-				remote_branches: BTreeMap::default(),
 				theme: SharedTheme::default(),
 				key_config: SharedKeyConfig::default(),
 				scroll_state: (Instant::now(), 0.0),
@@ -1102,6 +1038,8 @@ mod tests {
 
 	#[test]
 	fn test_string_width_align_unicode() {
+		assert_eq!(string_width_align("小林", 6), "小林  ");
+		assert_eq!(string_width_align("开发团队", 5), "开.. ");
 		assert_eq!(string_width_align("äste", 3), "ä..");
 		assert_eq!(
 			string_width_align("wüsten äste", 10),
@@ -1139,7 +1077,6 @@ mod tests {
 					..basic_commit_info.clone()
 				})
 				.collect(),
-			None,
 		);
 		CommitList {
 			items,
@@ -1237,9 +1174,104 @@ mod tests {
 	}
 
 	#[test]
+	fn graph_follows_author_and_precedes_refs_and_message() {
+		let mut list = CommitList::default();
+		let refs = Arc::get_mut(&mut list.refs).expect("only owner");
+		refs.local.insert(CommitId::default(), vec!["main".into()]);
+		refs.tags.insert(
+			CommitId::default(),
+			vec![sync::Tag {
+				name: "v1".into(),
+				annotation: None,
+			}],
+		);
+		let now = Local::now();
+		let render = |list: &CommitList, is_mainline| {
+			let entry = LogEntry {
+				time: now,
+				author: "小林".into(),
+				msg: "subject".into(),
+				hash_short: "abcdef0".into(),
+				id: CommitId::default(),
+				graph: Some(GraphRow {
+					is_mainline,
+					lanes: vec![Some((
+						ConnectionType::CommitNormal,
+						0.into(),
+					))],
+					..GraphRow::default()
+				}),
+			};
+			list.get_entry_to_add(
+				&entry,
+				false,
+				100,
+				now,
+				None,
+				&HashSet::new(),
+			)
+			.to_string()
+		};
+		let visible = render(&list, true);
+		assert!(visible.contains("o  {main} <v1> subject"));
+		assert!(render(&list, false)
+			.contains("o      {main} <v1> subject"));
+		assert_eq!(
+			visible.split_whitespace().collect::<Vec<_>>(),
+			[
+				"abcdef0", "<1m", "ago", "小林", "o", "{main}",
+				"<v1>", "subject"
+			]
+		);
+		list.show_graph = false;
+		assert_eq!(render(&list, false), render(&list, true));
+		assert_eq!(
+			render(&list, false)
+				.split_whitespace()
+				.collect::<Vec<_>>(),
+			[
+				"abcdef0", "<1m", "ago", "小林", "{main}", "<v1>",
+				"subject"
+			]
+		);
+	}
+
+	#[test]
+	fn narrow_labels_keep_head_and_whole_graphemes() {
+		for (label, width, expected) in [
+			("{HEAD → feature/cart}", 10, "{HEAD}"),
+			("{HEAD → feature/cart}", 14, "{HEAD → …cart}"),
+			("{experiment/wishlist}", 11, "{…wishlist}"),
+			("{experiment/wishlist}", 14, "{…/wishlist}"),
+			("{feature/收藏书单}", 8, "{…书单}"),
+		] {
+			assert_eq!(
+				CommitList::fit_label(label.into(), width),
+				expected
+			);
+		}
+	}
+
+	#[test]
+	fn indent_tracks_visible_lanes_and_leaves_message_space() {
+		let row = GraphRow {
+			commit_lane: 3.into(),
+			..GraphRow::default()
+		};
+		assert_eq!(
+			CommitList::message_indent(&row, &HashSet::new(), 80),
+			12
+		);
+		let hidden = HashSet::from([1, 4]);
+		assert_eq!(CommitList::message_indent(&row, &hidden, 80), 8);
+		assert_eq!(CommitList::message_indent(&row, &hidden, 6), 3);
+	}
+
+	#[test]
 	fn test_build_graph_spans() {
 		let row = GraphRow {
 			commit_lane: 0.into(),
+			is_mainline: true,
 			is_merge: false,
 			is_branch_tip: false,
 			is_stash: false,

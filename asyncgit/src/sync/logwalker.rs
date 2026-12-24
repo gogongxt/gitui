@@ -1,7 +1,10 @@
 use super::{CommitId, SharedCommitFilterFn};
 use crate::error::Result;
 use git2::{Commit, Oid, Repository};
-use gix::revision::Walk;
+use gix::{
+	objs::{self, WriteTo},
+	traverse::commit::{topo, Topo},
+};
 use smallvec::SmallVec;
 use std::{
 	cmp::Ordering,
@@ -121,18 +124,45 @@ impl<'a> LogWalker<'a> {
 	}
 }
 
-/// This is separate from `LogWalker` because filtering currently (June 2024) works through
-/// `SharedCommitFilterFn`.
-///
-/// `SharedCommitFilterFn` requires access to a `git2::repo::Repository` because, under the hood,
-/// it calls into functions that work with a `git2::repo::Repository`. It seems unwise to open a
-/// repo both through `gix::discover` and `Repository::open_ext` at the same time, so there is a
-/// separate struct that works with `gix::Repository` only.
-///
-/// A more long-term option is to refactor filtering to work with a `gix::Repository` and to remove
-/// `LogWalker` once this is done, but this is a larger effort.
+// The topo iterator reads raw commits. Present shallow boundaries as roots
+// without changing the stored objects, even when a parent exists via another ref.
+struct WalkObjects<'a> {
+	repo: &'a gix::Repository,
+	shallow: Option<gix::shallow::Commits>,
+}
+
+impl objs::Find for WalkObjects<'_> {
+	fn try_find<'a>(
+		&self,
+		id: &gix::oid,
+		buffer: &'a mut Vec<u8>,
+	) -> std::result::Result<Option<objs::Data<'a>>, objs::find::Error>
+	{
+		if !self.shallow.as_ref().is_some_and(|ids| {
+			ids.binary_search(&id.to_owned()).is_ok()
+		}) {
+			return self.repo.try_find(id, buffer);
+		}
+		let Some(object) = self.repo.try_find_object(id)? else {
+			return Ok(None);
+		};
+		let object_hash = self.repo.object_hash();
+		let mut commit =
+			objs::CommitRef::from_bytes(&object.data, object_hash)?;
+		commit.parents.clear();
+		buffer.clear();
+		commit.write_to(buffer)?;
+		Ok(Some(objs::Data {
+			kind: object.kind,
+			object_hash,
+			data: buffer,
+		}))
+	}
+}
+
+/// Traverses all supplied tips in topological order, carrying parent IDs for the graph.
 pub struct LogWalkerWithoutFilter<'a> {
-	walk: Walk<'a>,
+	walk: Topo<WalkObjects<'a>, fn(&gix::oid) -> bool>,
 	limit: usize,
 	visited: usize,
 }
@@ -143,21 +173,30 @@ impl<'a> LogWalkerWithoutFilter<'a> {
 		repo: &'a mut gix::Repository,
 		limit: usize,
 	) -> Result<Self> {
-		// This seems to be an object cache size that yields optimal performance. There’s no specific
-		// reason this is 2^14, so benchmarking might reveal that there’s better values.
+		let head = repo.head()?.peel_to_commit()?.id;
+		Self::from_tips(repo, limit, vec![head.into()])
+	}
+
+	pub(crate) fn from_tips(
+		repo: &'a mut gix::Repository,
+		limit: usize,
+		tips: Vec<CommitId>,
+	) -> Result<Self> {
 		repo.object_cache_size_if_unset(2_usize.pow(14));
-
-		let commit = repo.head()?.peel_to_commit()?;
-
-		let tips = [commit.id];
-
-		let platform = repo
-			.rev_walk(tips)
-			.sorting(gix::revision::walk::Sorting::ByCommitTime(gix::traverse::commit::simple::CommitTimeOrder::NewestFirst))
-			.use_commit_graph(false);
-
-		let walk = platform.all()?;
-
+		let shallow = repo
+			.shallow_commits()
+			.map_err(|e| crate::Error::Generic(e.to_string()))?;
+		let graph = if shallow.is_none() {
+			repo.commit_graph_if_enabled().ok().flatten()
+		} else {
+			None
+		};
+		let walk = topo::Builder::new(WalkObjects { repo, shallow })
+			.with_tips(tips)
+			.sorting(topo::Sorting::TopoOrder)
+			.with_commit_graph(graph)
+			.build()
+			.map_err(|e| crate::Error::Generic(e.to_string()))?;
 		Ok(Self {
 			walk,
 			limit,
@@ -170,32 +209,22 @@ impl<'a> LogWalkerWithoutFilter<'a> {
 		self.visited
 	}
 
-	/// Reads up to `limit` commits and their parents, newest first.
-	/// The parents are already decoded by the walk, so carrying them
-	/// along costs nothing extra and we save a second traversal!
+	/// Reads up to `limit` commits and their parents in topological order.
 	pub fn read(
 		&mut self,
 		out: &mut Vec<WalkEntry>,
 	) -> Result<usize> {
 		let mut count = 0_usize;
 
-		while let Some(Ok(info)) = self.walk.next() {
+		for item in self.walk.by_ref().take(self.limit) {
+			let info = item
+				.map_err(|e| crate::Error::Generic(e.to_string()))?;
 			out.push((
 				info.id.into(),
-				info.parent_ids
-					.iter()
-					.copied()
-					.map(Into::into)
-					.collect(),
+				info.parent_ids.into_iter().map(Into::into).collect(),
 			));
-
 			count += 1;
-
-			if count == self.limit {
-				break;
-			}
 		}
-
 		self.visited += count;
 
 		Ok(count)
@@ -277,6 +306,40 @@ mod tests {
 
 		assert_eq!(entries.len(), 0);
 
+		Ok(())
+	}
+
+	#[test]
+	fn shallow_boundary_is_a_root_even_with_a_reachable_parent(
+	) -> Result<()> {
+		let (dir, repo) = repo_init_empty()?;
+		let root = write_commit_file(&repo, "a", "1", "root");
+		let boundary = write_commit_file(&repo, "a", "2", "shallow");
+		let tip = write_commit_file(&repo, "a", "3", "tip");
+		std::fs::write(
+			repo.path().join("shallow"),
+			format!("{boundary}\n"),
+		)?;
+		let mut repo = gix_repo(&RepoPath::Path(dir.path().into()))?;
+		let mut walker = LogWalkerWithoutFilter::from_tips(
+			&mut repo,
+			1,
+			vec![tip, root],
+		)?;
+		let mut entries = Vec::new();
+		while walker.read(&mut entries)? != 0 {}
+		assert_eq!(entries.len(), 3);
+		let parents = |id| {
+			entries
+				.iter()
+				.find(|(oid, _)| *oid == id)
+				.expect("walked")
+				.1
+				.as_slice()
+		};
+		assert_eq!(parents(tip), &[boundary]);
+		assert!(parents(boundary).is_empty());
+		assert!(parents(root).is_empty());
 		Ok(())
 	}
 

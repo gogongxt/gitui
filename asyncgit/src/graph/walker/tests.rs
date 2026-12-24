@@ -29,6 +29,36 @@ fn simple_merge() {
 }
 
 #[test]
+fn mainline_follows_only_first_parents_across_merges() {
+	let scene = Scene::walk(&[
+		(1, &[3, 2]),
+		(2, &[4, 3]),
+		(3, &[5]),
+		(4, &[5]),
+		(5, &[]),
+	]);
+	assert_eq!(
+		scene.rows.iter().map(|r| r.is_mainline).collect::<Vec<_>>(),
+		[true, false, true, false, true]
+	);
+}
+
+#[test]
+fn mainline_reaches_shared_ancestors_visited_early() {
+	let scene = Scene::walk(&[
+		(1, &[4, 2]),
+		(2, &[3]),
+		(3, &[5]),
+		(4, &[3]),
+		(5, &[]),
+	]);
+	assert_eq!(
+		scene.rows.iter().map(|r| r.is_mainline).collect::<Vec<_>>(),
+		[true, false, true, true, true]
+	);
+}
+
+#[test]
 fn merge_into_tracked_lane_continues_through_corner() {
 	// 3's merge line joins lane 1 which keeps flowing to 5,
 	// so the corner must be a junction (┫), not a dead end (┓)

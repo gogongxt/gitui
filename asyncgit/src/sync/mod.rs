@@ -17,6 +17,7 @@ pub mod diff;
 mod hooks;
 mod hunks;
 mod ignore;
+mod logrefs;
 mod logwalker;
 mod merge;
 mod patches;
@@ -73,6 +74,7 @@ pub use hooks::{
 };
 pub use hunks::{reset_hunk, stage_hunk, unstage_hunk};
 pub use ignore::add_to_ignore;
+pub use logrefs::LogRefs;
 pub use logwalker::{LogWalker, LogWalkerWithoutFilter, WalkEntry};
 pub use merge::{
 	abort_pending_rebase, abort_pending_state,

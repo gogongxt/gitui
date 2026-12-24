@@ -20,9 +20,8 @@ use asyncgit::{
 		self, filter_commit_by_search, CommitId, LogFilterSearch,
 		LogFilterSearchOptions, RepoPathRef,
 	},
-	AsyncBranchesJob, AsyncCommitFilterJob, AsyncGitNotification,
-	AsyncLog, AsyncTags, CommitFilesParams, FetchStatus,
-	ProgressPercent,
+	AsyncCommitFilterJob, AsyncGitNotification, AsyncLog,
+	CommitFilesParams, LogScope, ProgressPercent,
 };
 use crossbeam_channel::Sender;
 use crossterm::event::Event;
@@ -68,9 +67,6 @@ pub struct Revlog {
 	list: CommitList,
 	git_log: AsyncLog,
 	search: LogSearch,
-	git_tags: AsyncTags,
-	git_local_branches: AsyncSingleJob<AsyncBranchesJob>,
-	git_remote_branches: AsyncSingleJob<AsyncBranchesJob>,
 	queue: Queue,
 	visible: bool,
 	key_config: SharedKeyConfig,
@@ -86,26 +82,13 @@ impl Revlog {
 			repo: env.repo.clone(),
 			queue: env.queue.clone(),
 			commit_details: CommitDetailsComponent::new(env),
-			list: CommitList::new(
-				env,
-				&strings::log_title(&env.key_config),
-			),
+			list: CommitList::new(env, strings::LOG_HEAD_TITLE, true),
 			git_log: AsyncLog::new(
 				env.repo.borrow().clone(),
 				&env.sender_git,
 				None,
 			),
 			search: LogSearch::Off,
-			git_tags: AsyncTags::new(
-				env.repo.borrow().clone(),
-				&env.sender_git,
-			),
-			git_local_branches: AsyncSingleJob::new(
-				env.sender_git.clone(),
-			),
-			git_remote_branches: AsyncSingleJob::new(
-				env.sender_git.clone(),
-			),
 			visible: false,
 			key_config: env.key_config.clone(),
 			sender: env.sender_git.clone(),
@@ -118,9 +101,6 @@ impl Revlog {
 	pub fn any_work_pending(&self) -> bool {
 		self.git_log.is_pending()
 			|| self.is_search_pending()
-			|| self.git_tags.is_pending()
-			|| self.git_local_branches.is_pending()
-			|| self.git_remote_branches.is_pending()
 			|| self.commit_details.any_work_pending()
 	}
 
@@ -131,20 +111,27 @@ impl Revlog {
 	///
 	pub fn update(&mut self) -> Result<()> {
 		if self.is_visible() {
-			if self.git_log.fetch()? == FetchStatus::Started {
-				self.list.clear();
+			self.git_log.fetch()?;
+			let scope = if self.list.is_graph_visible() {
+				LogScope::AllRefs
+			} else {
+				LogScope::Head
+			};
+			let (refs, commits) =
+				self.git_log.extract_batch(scope)?;
+			if let Some(refs) = refs {
+				self.cancel_search();
+				self.search = LogSearch::Off;
+				self.list.replace_log(refs, commits);
+			} else {
+				self.list.refresh_extend_data(commits);
 			}
-
-			self.list
-				.refresh_extend_data(self.git_log.extract_items()?);
 
 			if self.list.is_graph_visible()
 				&& !self.list.is_graph_ready()
 			{
 				self.update_graph_rows();
 			}
-
-			self.git_tags.request(Duration::from_secs(3), false)?;
 
 			if self.commit_details.is_visible() {
 				let commit = self.selected_commit();
@@ -167,25 +154,25 @@ impl Revlog {
 			return;
 		}
 
-		let head_id = self.list.local_branches().iter().find_map(
-			|(id, branches)| {
-				let has_head = branches.iter().any(|branch| {
-					branch.local_details().is_some_and(|b| b.is_head)
-				});
-				has_head.then_some(*id)
-			},
-		);
-
-		let branch_tips: HashSet<_> = self
-			.list
-			.local_branches()
+		let refs = self.list.refs();
+		let head_id = refs.head.as_ref().map(|h| h.id);
+		let branch_tips: HashSet<_> = refs
+			.local
 			.keys()
-			.chain(self.list.remote_branches().keys())
+			.chain(refs.remote.keys())
 			.copied()
+			.chain(head_id)
 			.collect();
-
-		// TODO: include stashes (heh)
-		let stashes = HashSet::new();
+		let stashes = refs
+			.other
+			.iter()
+			.filter_map(|(id, names)| {
+				names
+					.iter()
+					.any(|name| name == "stash")
+					.then_some(*id)
+			})
+			.collect();
 
 		if let Some(rows) = self.git_log.get_graph_rows(
 			&slice,
@@ -209,36 +196,8 @@ impl Revlog {
 				| AsyncGitNotification::Log => self.update()?,
 				AsyncGitNotification::CommitFilter => {
 					self.update_search_state();
-				}
-				AsyncGitNotification::Tags => {
-					if let Some(tags) = self.git_tags.last()? {
-						self.list.set_tags(tags);
+					if !self.is_search_pending() {
 						self.update()?;
-					}
-				}
-				AsyncGitNotification::Branches => {
-					if let Some(local_branches) =
-						self.git_local_branches.take_last()
-					{
-						if let Some(Ok(local_branches)) =
-							local_branches.result()
-						{
-							self.list
-								.set_local_branches(local_branches);
-							self.update()?;
-						}
-					}
-
-					if let Some(remote_branches) =
-						self.git_remote_branches.take_last()
-					{
-						if let Some(Ok(remote_branches)) =
-							remote_branches.result()
-						{
-							self.list
-								.set_remote_branches(remote_branches);
-							self.update()?;
-						}
 					}
 				}
 				_ => (),
@@ -256,11 +215,7 @@ impl Revlog {
 		&self,
 		commit: Option<&CommitId>,
 	) -> Option<CommitTags> {
-		let tags = self.list.tags();
-
-		commit.and_then(|commit| {
-			tags.and_then(|tags| tags.get(commit).cloned())
-		})
+		self.list.refs().tags.get(commit?).cloned()
 	}
 
 	///
@@ -523,7 +478,31 @@ impl Component for Revlog {
 			}
 
 			if let Event::Key(k) = ev {
-				if key_match(k, self.key_config.keys.enter) {
+				if key_match(k, self.key_config.keys.log_toggle_graph)
+				{
+					self.list.toggle_graph();
+					self.update()?;
+					return Ok(EventState::Consumed);
+				} else if key_match(
+					k,
+					self.key_config.keys.log_jump_head,
+				) {
+					if let Some(id) = self
+						.list
+						.refs()
+						.head
+						.as_ref()
+						.map(|head| head.id)
+					{
+						try_or_popup!(
+							self,
+							"Jump to HEAD",
+							self.list.select_commit(id)
+						);
+						self.update()?;
+					}
+					return Ok(EventState::Consumed);
+				} else if key_match(k, self.key_config.keys.enter) {
 					self.commit_details.toggle_visible()?;
 					if self.commit_details.is_visible() {
 						self.commit_details.clear_focus();
@@ -539,6 +518,7 @@ impl Component for Revlog {
 					} else if self.can_close_search() {
 						self.list.set_highlighting(None);
 						self.search = LogSearch::Off;
+						self.update()?;
 					}
 					return Ok(EventState::Consumed);
 				} else if key_match(k, self.key_config.keys.copy) {
@@ -705,6 +685,18 @@ impl Component for Revlog {
 		);
 
 		out.push(CommandInfo::new(
+			strings::commands::log_toggle_graph(&self.key_config),
+			true,
+			self.visible || force_all,
+		));
+
+		out.push(CommandInfo::new(
+			strings::commands::log_jump_head(&self.key_config),
+			self.list.refs().head.is_some(),
+			self.visible || force_all,
+		));
+
+		out.push(CommandInfo::new(
 			strings::commands::log_details_toggle(&self.key_config),
 			true,
 			self.visible,
@@ -743,23 +735,17 @@ impl Component for Revlog {
 				|| force_all,
 		));
 
-		out.push(CommandInfo::new(
-			strings::commands::copy_hash(&self.key_config),
-			self.selected_commit().is_some(),
-			self.visible || force_all,
-		));
-
-		out.push(CommandInfo::new(
-			strings::commands::log_tag_commit(&self.key_config),
-			self.selected_commit().is_some(),
-			self.visible || force_all,
-		));
-
-		out.push(CommandInfo::new(
-			strings::commands::log_checkout_commit(&self.key_config),
-			self.selected_commit().is_some(),
-			self.visible || force_all,
-		));
+		for command in [
+			strings::commands::copy_hash,
+			strings::commands::log_tag_commit,
+			strings::commands::log_checkout_commit,
+		] {
+			out.push(CommandInfo::new(
+				command(&self.key_config),
+				self.selected_commit().is_some(),
+				self.visible || force_all,
+			));
+		}
 
 		out.push(CommandInfo::new(
 			strings::commands::open_tags_popup(&self.key_config),
@@ -773,28 +759,19 @@ impl Component for Revlog {
 			self.visible || force_all,
 		));
 
-		out.push(CommandInfo::new(
-			strings::commands::inspect_file_tree(&self.key_config),
-			self.selected_commit().is_some(),
-			(self.visible && !self.is_search_pending()) || force_all,
-		));
-
-		out.push(CommandInfo::new(
-			strings::commands::revert_commit(&self.key_config),
-			self.selected_commit().is_some(),
-			(self.visible && !self.is_search_pending()) || force_all,
-		));
-
-		out.push(CommandInfo::new(
-			strings::commands::log_reset_commit(&self.key_config),
-			self.selected_commit().is_some(),
-			(self.visible && !self.is_search_pending()) || force_all,
-		));
-		out.push(CommandInfo::new(
-			strings::commands::log_reword_commit(&self.key_config),
-			self.selected_commit().is_some(),
-			(self.visible && !self.is_search_pending()) || force_all,
-		));
+		for command in [
+			strings::commands::inspect_file_tree,
+			strings::commands::revert_commit,
+			strings::commands::log_reset_commit,
+			strings::commands::log_reword_commit,
+		] {
+			out.push(CommandInfo::new(
+				command(&self.key_config),
+				self.selected_commit().is_some(),
+				(self.visible && !self.is_search_pending())
+					|| force_all,
+			));
+		}
 		out.push(CommandInfo::new(
 			strings::commands::log_find_commit(&self.key_config),
 			self.can_start_search(),
@@ -815,16 +792,6 @@ impl Component for Revlog {
 
 	fn show(&mut self) -> Result<()> {
 		self.visible = true;
-
-		self.git_local_branches.spawn(AsyncBranchesJob::new(
-			self.repo.borrow().clone(),
-			true,
-		));
-
-		self.git_remote_branches.spawn(AsyncBranchesJob::new(
-			self.repo.borrow().clone(),
-			false,
-		));
 
 		self.update()?;
 

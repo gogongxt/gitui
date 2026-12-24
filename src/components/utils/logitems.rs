@@ -3,8 +3,7 @@ use asyncgit::{
 	sync::{CommitId, CommitInfo},
 };
 use chrono::{DateTime, Duration, Local, Utc};
-use indexmap::IndexSet;
-use std::{rc::Rc, slice::Iter};
+use std::slice::Iter;
 
 #[cfg(feature = "ghemoji")]
 use super::emoji::emojifi_string;
@@ -22,7 +21,6 @@ pub struct LogEntry {
 	//TODO: use tinyvec here
 	pub hash_short: BoxStr,
 	pub id: CommitId,
-	pub highlighted: bool,
 	pub graph: Option<GraphRow>,
 }
 
@@ -57,7 +55,6 @@ impl From<CommitInfo> for LogEntry {
 			time,
 			hash_short,
 			id: c.id,
-			highlighted: false,
 			graph: None,
 		}
 	}
@@ -88,7 +85,6 @@ impl LogEntry {
 pub struct ItemBatch {
 	index_offset: Option<usize>,
 	items: Vec<LogEntry>,
-	highlighting: bool,
 	pub graph_ready: bool,
 	pub max_lane: usize,
 }
@@ -106,11 +102,6 @@ impl ItemBatch {
 	///
 	pub const fn index_offset_raw(&self) -> Option<usize> {
 		self.index_offset
-	}
-
-	///
-	pub const fn highlighting(&self) -> bool {
-		self.highlighting
 	}
 
 	/// shortcut to get an `Iter` of our internal items
@@ -131,24 +122,13 @@ impl ItemBatch {
 		&mut self,
 		start_index: usize,
 		commits: Vec<CommitInfo>,
-		highlighted: Option<&Rc<IndexSet<CommitId>>>,
 	) {
 		self.clear();
 
 		if !commits.is_empty() {
-			self.items.extend(commits.into_iter().map(|c| {
-				let id = c.id;
-				let mut entry = LogEntry::from(c);
-				if highlighted.as_ref().is_some_and(|highlighted| {
-					highlighted.contains(&id)
-				}) {
-					entry.highlighted = true;
-				}
-				entry
-			}));
-
+			self.items
+				.extend(commits.into_iter().map(LogEntry::from));
 			self.index_offset = Some(start_index);
-			self.highlighting = highlighted.is_some();
 		}
 	}
 

@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * index-out-of-bounds panic when unstaging lines near the end of a diff ([#2953](https://github.com/gitui-org/gitui/issues/2953))
 
 ### Fork notes
-* Toggle the commit graph with `g` (`Alt+g` in the Vim preset). In search results, use the arrow keys to browse and `Ctrl+p` / `Ctrl+n` to jump between matches. Distinct `popup_up` / `popup_down` bindings override these jump keys.
+* In Log, press `Alt+p` to switch between the graph of all refs and the plain list of commits reachable from `HEAD` (including merged branches). In search results, use the arrow keys to browse and `Ctrl+p` / `Ctrl+n` to jump between matches. Distinct `popup_up` / `popup_down` bindings override these jump keys.
 * Use `Alt+p` in a diff to cycle through unified, side-by-side and optional `delta` previews. `e` opens the editor at the selected new-file line.
 * Open the HEAD reflog with `6`. In the stash list, `Enter` previews an entry, `a` applies it and `p` pops it after confirmation.
 
