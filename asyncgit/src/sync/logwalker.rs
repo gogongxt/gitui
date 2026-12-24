@@ -1,6 +1,6 @@
 use super::{CommitId, SharedCommitFilterFn};
 use crate::error::Result;
-use git2::{Commit, Oid, Repository};
+use git2::{Commit, Repository};
 use gix::traverse::commit::{topo, Topo};
 use smallvec::SmallVec;
 use std::{
@@ -38,7 +38,7 @@ impl Ord for TimeOrderedCommit<'_> {
 ///
 pub struct LogWalker<'a> {
 	commits: BinaryHeap<TimeOrderedCommit<'a>>,
-	visited: HashSet<Oid>,
+	visited: HashSet<CommitId>,
 	limit: usize,
 	repo: &'a Repository,
 	filter: Option<SharedCommitFilterFn>,
@@ -115,7 +115,7 @@ impl<'a> LogWalker<'a> {
 
 	//
 	fn visit(&mut self, c: Commit<'a>) {
-		if self.visited.insert(c.id()) {
+		if self.visited.insert(c.id().into()) {
 			self.commits.push(TimeOrderedCommit(c));
 		}
 	}

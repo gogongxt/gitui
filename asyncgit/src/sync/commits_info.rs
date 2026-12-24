@@ -1,4 +1,7 @@
-use std::fmt::Display;
+use std::{
+	fmt::Display,
+	hash::{Hash, Hasher},
+};
 
 use super::RepoPath;
 use crate::{
@@ -14,10 +17,16 @@ use smallvec::SmallVec;
 use unicode_truncate::UnicodeTruncateStr;
 
 /// identifies a single commit
-#[derive(
-	Debug, Copy, Clone, PartialEq, Eq, Hash, Ord, PartialOrd,
-)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Ord, PartialOrd)]
 pub struct CommitId(Oid);
+
+impl Hash for CommitId {
+	fn hash<H: Hasher>(&self, state: &mut H) {
+		// With SHA-256 support git2 hashes all 32 storage bytes, but
+		// libgit2 compares only the active bytes of a SHA-1 ID.
+		self.0.as_bytes().hash(state);
+	}
+}
 
 impl Default for CommitId {
 	fn default() -> Self {
@@ -266,6 +275,19 @@ mod tests {
 		},
 	};
 	use std::{fs::File, io::Write, path::Path};
+
+	#[test]
+	fn commit_keys_hash_only_the_active_oid_bytes() -> Result<()> {
+		use std::hash::{BuildHasher, RandomState};
+
+		let state = RandomState::new();
+		for len in [20, 32] {
+			let bytes = vec![42; len];
+			let id = CommitId::from(git2::Oid::from_bytes(&bytes)?);
+			assert_eq!(state.hash_one(id), state.hash_one(&bytes));
+		}
+		Ok(())
+	}
 
 	#[test]
 	fn test_log() -> Result<()> {
