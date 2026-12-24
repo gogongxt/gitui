@@ -4,13 +4,19 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to rebuild with this workflow
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 env:
-  GITUI_RELEASE: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-  RELEASE_RUST: '1.89.0'
+  GITUI_RELEASE: ${{ inputs.tag || github.ref_name }}
+  # A toolchain file in the checkout overrides rustup's default, including its installed targets.
+  RUSTUP_TOOLCHAIN: '1.89.0'
 
 jobs:
   verify:
@@ -21,9 +27,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.GITUI_RELEASE }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: ${{ env.RELEASE_RUST }}
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-python@v5
@@ -58,9 +67,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.GITUI_RELEASE }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: ${{ env.RELEASE_RUST }}
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           targets: ${{ matrix.targets }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -83,13 +95,14 @@ jobs:
 
   publish:
     needs: [verify, package]
-    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    if: startsWith(inputs.tag || github.ref_name, 'v')
     permissions:
       contents: write
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: refs/tags/${{ env.GITUI_RELEASE }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
