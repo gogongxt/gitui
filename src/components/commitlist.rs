@@ -48,9 +48,8 @@ pub struct CommitList {
 	items: ItemBatch,
 	highlights: Option<Rc<IndexSet<CommitId>>>,
 	commits: IndexSet<CommitId>,
-	/// The marked commits.
-	/// `self.marked[].0` holds the commit index into `self.items.items` - used for ordering the list.
-	/// `self.marked[].1` is the commit id of the marked commit.
+	/// Marks and scroll positions use global indices, not offsets into
+	/// the sliding metadata window.
 	marked: Vec<(usize, CommitId)>,
 	scroll_state: (Instant, f32),
 	refs: Arc<LogRefs>,
@@ -150,9 +149,9 @@ impl CommitList {
 
 	///
 	pub fn selected_entry(&self) -> Option<&LogEntry> {
-		self.items.iter().nth(
-			self.selection.saturating_sub(self.items.index_offset()),
-		)
+		let index =
+			self.selection.checked_sub(self.items.index_offset())?;
+		self.items.iter().nth(index)
 	}
 
 	///
@@ -176,14 +175,7 @@ impl CommitList {
 	/// Build string of marked or selected (if none are marked) commit ids
 	fn concat_selected_commit_ids(&self) -> Option<String> {
 		match self.marked.as_slice() {
-			[] => self
-				.items
-				.iter()
-				.nth(
-					self.selection
-						.saturating_sub(self.items.index_offset()),
-				)
-				.map(|e| e.id.to_string()),
+			[] => self.selected_entry().map(|e| e.id.to_string()),
 			marked => Some(
 				marked
 					.iter()
@@ -395,13 +387,10 @@ impl CommitList {
 	fn mark(&mut self) {
 		if let Some(e) = self.selected_entry() {
 			let id = e.id;
-			let selected = self
-				.selection
-				.saturating_sub(self.items.index_offset());
 			if self.is_marked(&id).unwrap_or_default() {
 				self.marked.retain(|marked| marked.1 != id);
 			} else {
-				self.marked.push((selected, id));
+				self.marked.push((self.selection, id));
 
 				self.marked.sort_unstable_by(|first, second| {
 					first.0.cmp(&second.0)
@@ -596,9 +585,9 @@ impl CommitList {
 
 	fn get_text(&self, height: usize, width: usize) -> Vec<Line<'_>> {
 		let now = Local::now();
-		let selection = self.relative_selection();
-		let top = self.scroll_top.get();
-		let view = self.items.iter().skip(top).take(height);
+		let offset = self.items.index_offset();
+		let top = self.scroll_top.get().max(offset);
+		let view = self.items.iter().skip(top - offset).take(height);
 		let graph = if self.show_graph {
 			GraphLayout::new(
 				view.clone().filter_map(|e| e.graph.as_ref()),
@@ -613,7 +602,7 @@ impl CommitList {
 			.map(|(index, entry)| {
 				self.get_entry_to_add(
 					entry,
-					index + top == selection,
+					index + top == self.selection,
 					width,
 					now,
 					self.is_marked(&entry.id),
@@ -669,10 +658,6 @@ impl CommitList {
 			.chain(other)
 	}
 
-	fn relative_selection(&self) -> usize {
-		self.selection.saturating_sub(self.items.index_offset())
-	}
-
 	pub fn window_size(&self) -> (usize, usize) {
 		// A restored Log tab starts its first fetch before the first draw.
 		let (width, height) = self
@@ -726,7 +711,7 @@ impl DrawableComponent for CommitList {
 		self.current_size.set(Some(current_size));
 
 		let height_in_lines = current_size.1 as usize;
-		let selection = self.relative_selection();
+		let selection = self.selection;
 		let current_top = self.scroll_top.get();
 		let in_view = current_top <= selection
 			&& selection
@@ -737,7 +722,9 @@ impl DrawableComponent for CommitList {
 		} else {
 			calc_scroll_top(current_top, height_in_lines, selection)
 		};
-		self.scroll_top.set(new_top);
+		let last_top =
+			self.commits.len().saturating_sub(height_in_lines);
+		self.scroll_top.set(new_top.min(last_top));
 
 		let title = format!(
 			"{} {}/{}",
@@ -960,6 +947,46 @@ mod tests {
 	}
 
 	#[test]
+	fn sliding_the_loaded_window_preserves_scroll_and_mark_order(
+	) -> Result<()> {
+		use ratatui::{backend::TestBackend, Terminal};
+		let mut list = build_commit_list_with_some_commits();
+		let entries: Vec<_> = list
+			.items
+			.iter()
+			.enumerate()
+			.map(|(i, e)| CommitInfo {
+				id: e.id,
+				time: 0,
+				author: String::new(),
+				message: format!("row {i}"),
+				parents: Vec::new().into(),
+			})
+			.collect();
+		list.commits = entries.iter().map(|e| e.id).collect();
+		let mut terminal = Terminal::new(TestBackend::new(80, 8))?;
+		for (start, selected) in [(0, 10), (6, 11)] {
+			list.items.set_items(
+				start,
+				entries[start..start + 12].to_vec(),
+			);
+			list.selection = selected;
+			list.mark();
+			let mut frame = terminal.get_frame();
+			list.draw(&mut frame, Rect::new(0, 0, 80, 8))?;
+			let buffer = frame.buffer_mut();
+			let text: String =
+				(0..80).map(|x| buffer[(x, 6)].symbol()).collect();
+			assert!(text.contains(&format!("row {selected}")));
+		}
+		assert_eq!(
+			list.marked_commits(),
+			[entries[10].id, entries[11].id]
+		);
+		Ok(())
+	}
+
+	#[test]
 	fn test_copy_commit_list_empty() {
 		assert_eq!(
 			CommitList::default().concat_selected_commit_ids(),
@@ -1164,7 +1191,7 @@ mod tests {
 		};
 		list.set_graph_rows(vec![side.clone(), side, main]);
 		let above = list.get_text(2, 100)[1].to_string();
-		list.scroll_top.set(1);
+		list.scroll_top.set(list.items.index_offset() + 1);
 		let crossing = list.get_text(2, 100);
 		assert_eq!(crossing[0].to_string(), above);
 		assert_eq!(
