@@ -1,4 +1,5 @@
 use chrono::{DateTime, Local, Utc};
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 #[cfg(feature = "ghemoji")]
@@ -47,23 +48,25 @@ pub fn time_to_string(secs: i64, short: bool) -> String {
 
 #[inline]
 pub fn string_width_align(s: &str, width: usize) -> String {
-	static POSTFIX: &str = "..";
-
-	let len = UnicodeWidthStr::width(s);
-	let width_wo_postfix = width.saturating_sub(POSTFIX.len());
-
-	if (len >= width_wo_postfix && len <= width)
-		|| (len <= width_wo_postfix)
-	{
-		format!("{s:width$}")
+	let mut text = String::with_capacity(width);
+	let mut remaining = width;
+	let len = s.width();
+	if len <= width {
+		text.push_str(s);
+		remaining -= len;
 	} else {
-		let mut s = s.to_string();
-		s.truncate(find_truncate_point(&s, width_wo_postfix));
-		format!("{s}{POSTFIX}")
+		let dots = width.min(2);
+		remaining -= dots;
+		for grapheme in s.graphemes(true) {
+			let cells = grapheme.width();
+			if cells > remaining {
+				break;
+			}
+			text.push_str(grapheme);
+			remaining -= cells;
+		}
+		text.extend(std::iter::repeat_n('.', dots));
 	}
-}
-
-#[inline]
-fn find_truncate_point(s: &str, chars: usize) -> usize {
-	s.chars().take(chars).map(char::len_utf8).sum()
+	text.extend(std::iter::repeat_n(' ', remaining));
+	text
 }
