@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## [v3.1] - 2026-12-24
+
+This release speeds up Log, the branch list and Status on large repositories and network filesystems. No repository maintenance or keymap changes are required.
+
+### Log
+* Open large histories faster. Without a Git commit-graph index, GitUI reads parent links in one pass and reuses parsed commits for the first screen.
+* Reopen Log without rereading every commit. GitUI caches commit IDs and ordered parent links for larger unindexed histories, but reads live refs and recomputes reachability on each launch. The all-refs graph and `Alt+p` HEAD history still include all merge parents.
+* The cache lives under `gitui/log` in the OS cache directory. It contains no messages, authors or file contents. It is safe to delete. Set `GITUI_LOG_CACHE=0` to disable it. Shallow and grafted histories bypass it.
+* Compare commit IDs consistently across Git lookups to avoid duplicate entries. Navigating, toggling the graph and receiving worker results no longer trigger redundant ref scans.
+
+### Branches and Status
+* Open local branches and tags without loading all remote commit summaries. Large sets of loose refs are read in parallel with bounded concurrency.
+* Switch to remote branches with `Tab` and keep using the keyboard while they load. Switching back or closing the popup discards late results.
+* Resolve the current branch directly. Untracked files stay visible in Status without forcing a full worktree diff just to count lines in a few tracked files.
+
 ## [v3.0] - 2026-12-24
 
 The fork has been rebuilt on [upstream GitUI](https://github.com/gitui-org/gitui/commit/d7214eccb3cac52ce3f8d9ca18f218671821eeee), including the [streaming graph from PR #2890](https://github.com/gitui-org/gitui/pull/2890). This release uses a new development branch. Existing checkouts do not need to rewrite their Git history to install the binaries.
