@@ -86,7 +86,6 @@ pub struct ItemBatch {
 	index_offset: Option<usize>,
 	items: Vec<LogEntry>,
 	pub graph_ready: bool,
-	pub max_lane: usize,
 }
 
 impl ItemBatch {
@@ -109,7 +108,6 @@ impl ItemBatch {
 		self.items.clear();
 		self.index_offset = None;
 		self.graph_ready = false;
-		self.max_lane = 0;
 	}
 
 	/// insert new batch of items
@@ -129,12 +127,9 @@ impl ItemBatch {
 
 	///
 	pub fn set_graph_rows(&mut self, rows: Vec<GraphRow>) {
-		let mut max: usize = 0;
 		for (entry, row) in self.items.iter_mut().zip(rows) {
-			max = max.max(row.lane_count());
 			entry.graph = Some(row);
 		}
-		self.max_lane = max;
 		self.graph_ready = true;
 	}
 

@@ -177,35 +177,36 @@ impl GraphRow {
 		self.lanes.len()
 	}
 
-	/// Two terminal cells per lane: its connector and the horizontal
-	/// bridge segment (or blank) immediately to its right.
+	/// The connector and spacer for one visible lane. Shorter rows are
+	/// padded to the same viewport columns without routing hidden cells.
+	pub fn column(&self, lane: usize) -> [GraphCell; 2] {
+		let Some(&cell) = self.lanes.get(lane) else {
+			return [None, None];
+		};
+		let spacer = self
+			.merge_bridge
+			.into_iter()
+			.chain(self.branches.iter().copied())
+			.rfind(|&(from, to)| {
+				(usize::from(from)..usize::from(to)).contains(&lane)
+			})
+			.map(|(from, to)| {
+				let target =
+					if from == self.commit_lane { to } else { from };
+				(
+					ConnectionType::MergeBridgeMid,
+					LaneIndex::from(
+						usize::from(target) % MAX_LANE_COLORS,
+					),
+				)
+			});
+		[cell, spacer]
+	}
+
 	pub fn columns(
 		&self,
 	) -> impl Iterator<Item = [GraphCell; 2]> + '_ {
-		self.lanes.iter().enumerate().map(|(lane, &cell)| {
-			let spacer = self
-				.merge_bridge
-				.into_iter()
-				.chain(self.branches.iter().copied())
-				.rfind(|&(from, to)| {
-					(usize::from(from)..usize::from(to))
-						.contains(&lane)
-				})
-				.map(|(from, to)| {
-					let target = if from == self.commit_lane {
-						to
-					} else {
-						from
-					};
-					(
-						ConnectionType::MergeBridgeMid,
-						LaneIndex::from(
-							usize::from(target) % MAX_LANE_COLORS,
-						),
-					)
-				});
-			[cell, spacer]
-		})
+		(0..self.lane_count()).map(|lane| self.column(lane))
 	}
 }
 

@@ -1,3 +1,6 @@
+mod graph;
+
+use self::graph::GraphLayout;
 use super::utils::logitems::{ItemBatch, LogEntry};
 use crate::{
 	app::Environment,
@@ -14,7 +17,7 @@ use crate::{
 };
 use anyhow::Result;
 use asyncgit::{
-	graph::{ConnectionType, GraphRow},
+	graph::GraphRow,
 	sync::{self, checkout_commit, CommitId, LogRefs, RepoPathRef},
 };
 use chrono::{DateTime, Local};
@@ -23,13 +26,11 @@ use indexmap::IndexSet;
 use itertools::Itertools;
 use ratatui::{
 	layout::{Alignment, Rect},
-	style::{Color, Style},
+	style::Style,
 	text::{Line, Span},
 	widgets::{Block, Borders, Paragraph},
 	Frame,
 };
-use std::borrow::Cow;
-use std::collections::HashSet;
 use std::{cell::Cell, cmp, rc::Rc, sync::Arc, time::Instant};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -37,15 +38,6 @@ use unicode_width::UnicodeWidthStr;
 const ELEMENTS_PER_LINE: usize = 9;
 const MIN_SCROLL_MARGIN: usize = 64;
 const WINDOW_MARGINS: usize = 4;
-
-const GRAPH_COLORS: &[Color] = &[
-	Color::Blue,
-	Color::Yellow,
-	Color::Magenta,
-	Color::Cyan,
-	Color::Green,
-	Color::Red,
-];
 
 /// Renders the log with a graph between the author and the subject.
 pub struct CommitList {
@@ -72,7 +64,6 @@ pub struct CommitList {
 	queue: Queue,
 	key_config: SharedKeyConfig,
 	show_graph: bool,
-	graph_col_width: Cell<usize>,
 }
 
 impl CommitList {
@@ -100,7 +91,6 @@ impl CommitList {
 			key_config: env.key_config.clone(),
 			title: title.into(),
 			show_graph,
-			graph_col_width: Cell::new(0),
 		}
 	}
 
@@ -454,38 +444,6 @@ impl CommitList {
 		}
 	}
 
-	fn build_graph_spans<'a>(
-		row: &'a GraphRow,
-		graph_col_width: usize,
-		empty_lanes: &HashSet<usize>,
-	) -> Vec<Span<'a>> {
-		let mut spans = Vec::new();
-
-		for (lane_index, column) in row.columns().enumerate() {
-			if empty_lanes.contains(&lane_index) {
-				continue;
-			}
-			for cell in column {
-				spans.push(match cell {
-					Some((connection, color)) => Span::styled(
-						connection.symbol(),
-						Style::default()
-							.fg(GRAPH_COLORS[usize::from(color)
-								% GRAPH_COLORS.len()]),
-					),
-					None => Span::raw(" "),
-				});
-			}
-		}
-
-		let current_width = spans.len();
-		for _ in current_width..graph_col_width {
-			spans.push(Span::raw(" "));
-		}
-
-		spans
-	}
-
 	fn get_entry_to_add<'a>(
 		&self,
 		e: &'a LogEntry,
@@ -493,10 +451,12 @@ impl CommitList {
 		width: usize,
 		now: DateTime<Local>,
 		marked: Option<bool>,
-		empty_lanes: &HashSet<usize>,
+		graph: &GraphLayout,
 	) -> Line<'a> {
 		let mut txt: Vec<Span> = Vec::with_capacity(
-			ELEMENTS_PER_LINE + if marked.is_some() { 2 } else { 0 },
+			ELEMENTS_PER_LINE
+				+ graph.width()
+				+ usize::from(marked.is_some()) * 2,
 		);
 
 		let theme = &self.theme;
@@ -504,28 +464,6 @@ impl CommitList {
 			.highlights
 			.as_ref()
 			.is_none_or(|ids| ids.contains(&e.id));
-
-		let splitter = Span::styled(
-			Cow::from(symbol::EMPTY_SPACE),
-			if normal {
-				theme.text(true, selected)
-			} else {
-				theme.commit_unhighlighted(selected)
-			},
-		);
-
-		// marker
-		if let Some(marked) = marked {
-			txt.push(Span::styled(
-				Cow::from(if marked {
-					symbol::CHECKMARK
-				} else {
-					symbol::EMPTY_SPACE
-				}),
-				theme.log_marker(selected),
-			));
-			txt.push(splitter.clone());
-		}
 
 		let (
 			style_hash,
@@ -548,8 +486,18 @@ impl CommitList {
 			(s, s, s, s, s, s)
 		};
 
-		// commit hash
-		txt.push(Span::styled(Cow::from(&*e.hash_short), style_hash));
+		let splitter = Span::styled(symbol::EMPTY_SPACE, style_msg);
+		if let Some(marked) = marked {
+			let mark = if marked {
+				symbol::CHECKMARK
+			} else {
+				symbol::EMPTY_SPACE
+			};
+			txt.push(Span::styled(mark, theme.log_marker(selected)));
+			txt.push(splitter.clone());
+		}
+
+		txt.push(Span::styled(e.hash_short.as_ref(), style_hash));
 		txt.push(splitter.clone());
 
 		let (time, author_width) = match width {
@@ -566,21 +514,25 @@ impl CommitList {
 		txt.push(Span::styled(author, style_author));
 		txt.push(splitter.clone());
 
-		if self.show_graph {
-			self.add_graph_spans(e, &mut txt, empty_lanes);
-		}
 		let mut message_width = width.saturating_sub(
-			txt.iter().map(Span::width).sum::<usize>() + 1,
+			txt.iter().map(Span::width).sum::<usize>()
+				+ graph.width()
+				+ 1,
 		);
-		if let Some(row) = e
-			.graph
-			.as_ref()
-			.filter(|r| self.show_graph && !r.is_mainline)
-		{
-			let indent =
-				Self::message_indent(row, empty_lanes, message_width);
-			txt.push(Span::styled(" ".repeat(indent), style_msg));
-			message_width -= indent;
+		if self.show_graph {
+			if let Some(row) = &e.graph {
+				graph.append(row, &mut txt);
+				if !row.is_mainline {
+					let indent = graph.indent(row, message_width);
+					txt.push(Span::styled(
+						" ".repeat(indent),
+						style_msg,
+					));
+					message_width -= indent;
+				}
+			} else {
+				txt.push(Span::raw(" ".repeat(graph.width())));
+			}
 		}
 		// Leave room for the subject and its separator, even with many refs on a tip.
 		for (index, (label, style)) in
@@ -611,7 +563,7 @@ impl CommitList {
 		}
 		let prefix =
 			if label.starts_with("{HEAD → ") || label == "{HEAD}" {
-				if budget < 12 {
+				if budget < 14 {
 					return "{HEAD}".into();
 				}
 				"{HEAD → "
@@ -635,119 +587,30 @@ impl CommitList {
 		format!("{prefix}…{}", &label[start..])
 	}
 
-	fn message_indent(
-		row: &GraphRow,
-		empty_lanes: &HashSet<usize>,
-		available: usize,
-	) -> usize {
-		let lane = usize::from(row.commit_lane);
-		let hidden =
-			empty_lanes.iter().filter(|&&index| index < lane).count();
-		// Only the first-parent chain is flush left, even if a side lane reuses column zero.
-		let depth = (lane - hidden).clamp(1, 4);
-		(depth * 4).min(available / 2)
-	}
-
-	fn add_graph_spans<'a>(
-		&self,
-		e: &'a LogEntry,
-		txt: &mut Vec<Span<'a>>,
-		empty_lanes: &HashSet<usize>,
-	) {
-		if let Some(ref row) = e.graph {
-			txt.extend(Self::build_graph_spans(
-				row,
-				self.graph_col_width.get(),
-				empty_lanes,
-			));
-		} else {
-			txt.push(Span::raw(
-				" ".repeat(self.graph_col_width.get()),
-			));
-		}
-	}
-
 	fn get_text(&self, height: usize, width: usize) -> Vec<Line<'_>> {
-		let selection = self.relative_selection();
 		let now = Local::now();
-		let any_marked = !self.marked.is_empty();
-
-		if self.show_graph {
-			let view = self
-				.items
-				.iter()
-				.skip(self.scroll_top.get())
-				.take(height);
-
-			let max_lane = view
-				.clone()
-				.filter_map(|e| e.graph.as_ref())
-				.map(|row| row.lanes.len())
-				.max()
-				.unwrap_or(0);
-
-			let empty_lanes: HashSet<usize> = (0..max_lane)
-            .filter(|&index| {
-                view.clone().filter_map(|entry| entry.graph.as_ref()).all(|row| {
-                    row.lanes.get(index).is_none_or(|conn| {
-                        matches!(conn, None | Some((ConnectionType::MergeBridgeMid, _)))
-                    })
-                })
-            })
-            .collect();
-
-			self.graph_col_width.set(
-				((max_lane.saturating_sub(empty_lanes.len())) * 2)
-					.max(2),
-			);
-
-			self.collect_entries(
-				height,
+		let selection = self.relative_selection();
+		let top = self.scroll_top.get();
+		let view = self.items.iter().skip(top).take(height);
+		let graph = if self.show_graph {
+			GraphLayout::new(
+				view.clone().filter_map(|e| e.graph.as_ref()),
+				self.refs.head.is_some(),
 				width,
-				selection,
-				now,
-				any_marked,
-				&empty_lanes,
 			)
 		} else {
-			self.graph_col_width.set(0);
-			self.collect_entries(
-				height,
-				width,
-				selection,
-				now,
-				any_marked,
-				&HashSet::new(),
-			)
-		}
-	}
+			GraphLayout::default()
+		};
 
-	fn collect_entries(
-		&self,
-		height: usize,
-		width: usize,
-		selection: usize,
-		now: DateTime<Local>,
-		any_marked: bool,
-		empty_lanes: &HashSet<usize>,
-	) -> Vec<Line<'_>> {
-		self.items
-			.iter()
-			.skip(self.scroll_top.get())
-			.take(height)
-			.enumerate()
+		view.enumerate()
 			.map(|(index, entry)| {
-				let marked = any_marked
-					.then(|| self.is_marked(&entry.id))
-					.flatten();
-
 				self.get_entry_to_add(
 					entry,
-					index + self.scroll_top.get() == selection,
+					index + top == selection,
 					width,
 					now,
-					marked,
-					empty_lanes,
+					self.is_marked(&entry.id),
+					&graph,
 				)
 			})
 			.collect()
@@ -987,7 +850,7 @@ impl Component for CommitList {
 
 #[cfg(test)]
 mod tests {
-	use asyncgit::sync::CommitInfo;
+	use asyncgit::{graph::ConnectionType, sync::CommitInfo};
 
 	use super::*;
 
@@ -1013,7 +876,6 @@ mod tests {
 				)),
 				queue: Queue::default(),
 				show_graph: true,
-				graph_col_width: Cell::new(0),
 			}
 		}
 	}
@@ -1193,13 +1055,10 @@ mod tests {
 					..GraphRow::default()
 				}),
 			};
+			let layout =
+				GraphLayout::new(entry.graph.iter(), false, 100);
 			list.get_entry_to_add(
-				&entry,
-				false,
-				100,
-				now,
-				None,
-				&HashSet::new(),
+				&entry, false, 100, now, None, &layout,
 			)
 			.to_string()
 		};
@@ -1231,6 +1090,7 @@ mod tests {
 	fn narrow_labels_keep_head_and_whole_graphemes() {
 		for (label, width, expected) in [
 			("{HEAD → feature/cart}", 10, "{HEAD}"),
+			("{HEAD → main}", 12, "{HEAD}"),
 			("{HEAD → feature/cart}", 14, "{HEAD → …cart}"),
 			("{experiment/wishlist}", 11, "{…wishlist}"),
 			("{experiment/wishlist}", 14, "{…/wishlist}"),
@@ -1244,69 +1104,45 @@ mod tests {
 	}
 
 	#[test]
-	fn indent_tracks_visible_lanes_and_leaves_message_space() {
-		let row = GraphRow {
-			commit_lane: 3.into(),
-			..GraphRow::default()
-		};
-		assert_eq!(
-			CommitList::message_indent(&row, &HashSet::new(), 80),
-			12
-		);
-		let hidden = HashSet::from([1, 4]);
-		assert_eq!(CommitList::message_indent(&row, &hidden, 80), 8);
-		assert_eq!(CommitList::message_indent(&row, &hidden, 6), 3);
-	}
-
-	#[test]
-	fn test_build_graph_spans() {
-		let row = GraphRow {
-			commit_lane: 0.into(),
-			is_mainline: true,
-			is_merge: false,
-			is_branch_tip: false,
-			is_stash: false,
-			lanes: vec![Some((
-				ConnectionType::CommitNormal,
-				0.into(),
-			))],
-			merge_bridge: None,
-			branches: vec![],
-		};
-		let spans = CommitList::build_graph_spans(
-			&row,
-			1,
-			&std::collections::HashSet::new(),
-		);
-
-		assert_eq!(spans.len(), 2);
-		assert_eq!(spans[0].content, Cow::from("o"));
-		assert_eq!(spans[1].content, Cow::from(" "));
-	}
-
-	#[test]
-	fn graph_spans_keep_bridge_color_when_empty_columns_are_hidden() {
-		let row = GraphRow {
-			commit_lane: 0.into(),
+	fn commits_above_head_stay_in_place_across_viewports() {
+		let mut list = build_commit_list_with_some_commits();
+		let head = list.items.iter().nth(2).map(|e| e.id);
+		let mut refs = LogRefs::default();
+		refs.head = head.map(|id| sync::Head {
+			name: "refs/heads/main".into(),
+			id,
+		});
+		list.refs = Arc::new(refs);
+		let side = GraphRow {
+			commit_lane: 1.into(),
 			lanes: vec![
-				Some((ConnectionType::CommitMerge, 0.into())),
-				Some((ConnectionType::MergeBridgeMid, 2.into())),
-				Some((ConnectionType::MergeBridgeStart, 2.into())),
+				None,
+				Some((ConnectionType::CommitNormal, 1.into())),
 			],
-			merge_bridge: Some((0.into(), 2.into())),
 			..GraphRow::default()
 		};
-		let spans = CommitList::build_graph_spans(
-			&row,
-			6,
-			&std::collections::HashSet::from([1]),
+		let main = GraphRow {
+			is_mainline: true,
+			is_branch_tip: true,
+			lanes: vec![
+				Some((ConnectionType::CommitBranch, 0.into())),
+				Some((ConnectionType::BranchUp, 1.into())),
+			],
+			branches: vec![(0.into(), 1.into())],
+			..GraphRow::default()
+		};
+		list.set_graph_rows(vec![side.clone(), side, main]);
+		let above = list.get_text(2, 100)[1].to_string();
+		list.scroll_top.set(1);
+		let crossing = list.get_text(2, 100);
+		assert_eq!(crossing[0].to_string(), above);
+		assert_eq!(
+			above.find('o'),
+			crossing[1].to_string().find('*').map(|x| x + 2)
 		);
-		let text: String =
-			spans.iter().map(|span| span.content.as_ref()).collect();
-		assert_eq!(text, "M━┓   ");
-		assert_eq!(spans[0].style.fg, Some(GRAPH_COLORS[0]));
-		assert_eq!(spans[1].style.fg, Some(GRAPH_COLORS[2]));
-		assert_eq!(spans[2].style.fg, Some(GRAPH_COLORS[2]));
+		assert!(crossing[1]
+			.to_string()
+			.contains("*━┛  {HEAD → main}"));
 	}
 
 	#[test]
