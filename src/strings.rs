@@ -19,6 +19,9 @@ const fn navigation_label(action: Navigation) -> &'static str {
 		Navigation::ViewTop => "Align top",
 		Navigation::ViewCenter => "Center",
 		Navigation::ViewBottom => "Align bottom",
+		Navigation::JumpBack => "Jump back",
+		Navigation::JumpForward => "Jump forward",
+		Navigation::LastJump => "Last jump",
 		Navigation::NextMainline => "Next mainline",
 		Navigation::PreviousMainline => "Prev mainline",
 		Navigation::NextMerge => "Next merge",
@@ -675,6 +678,11 @@ pub mod commands {
 			Navigation::NextTag | Navigation::PreviousTag => {
 				("jump to a tagged commit", CMD_GROUP_LOG)
 			}
+			Navigation::JumpBack
+			| Navigation::JumpForward
+			| Navigation::LastJump => {
+				("revisit a jump in the current Log", CMD_GROUP_LOG)
+			}
 			Navigation::LogJumpHead | Navigation::LogToggleGraph => {
 				("navigate Log", CMD_GROUP_LOG)
 			}
@@ -708,7 +716,24 @@ pub mod commands {
 		)
 	}
 
-	pub fn toggle_tabs(key_config: &SharedKeyConfig) -> CommandText {
+	pub fn toggle_tabs(
+		key_config: &SharedKeyConfig,
+		tab_is_forward: bool,
+	) -> CommandText {
+		if tab_is_forward {
+			return CommandText::new(
+				format!(
+					"Forward [{}/{}] Prev tab [{}]",
+					key_config
+						.navigation_hint(Navigation::JumpForward),
+					key_config.get_hint(key_config.keys.tab_toggle),
+					key_config
+						.get_hint(key_config.keys.tab_toggle_reverse)
+				),
+				"go forward in Log or switch to the previous tab",
+				CMD_GROUP_LOG,
+			);
+		}
 		CommandText::new(
 			format!(
 				"Next [{}] Prev [{}]",

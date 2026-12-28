@@ -191,7 +191,7 @@ mod tests {
 			"Tab [123457]"
 		);
 		assert_eq!(
-			commands::toggle_tabs(&config).name,
+			commands::toggle_tabs(&config, false).name,
 			"Next [⇥] Prev [⇧⇤]"
 		);
 		assert_eq!(

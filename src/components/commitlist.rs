@@ -1,4 +1,7 @@
 mod graph;
+mod jumps;
+
+use self::jumps::{Jumps, Position};
 
 use self::graph::GraphLayout;
 use super::utils::logitems::{ItemBatch, LogEntry};
@@ -47,6 +50,7 @@ pub struct CommitList {
 	title: Box<str>,
 	selection: usize,
 	match_positions: Vec<usize>,
+	jumps: Jumps,
 	items: ItemBatch,
 	subject_width: usize,
 	highlights: Option<Rc<IndexSet<CommitId>>>,
@@ -80,6 +84,7 @@ impl CommitList {
 			marked: Vec::with_capacity(2),
 			selection: 0,
 			match_positions: Vec::new(),
+			jumps: Jumps::default(),
 			commits: IndexSet::new(),
 			highlights: None,
 			scroll_state: (Instant::now(), 0_f32),
@@ -325,12 +330,52 @@ impl CommitList {
 			.unwrap_or_default()
 	}
 
+	fn position(&self) -> Option<Position> {
+		Some(Position {
+			id: *self.commits.get_index(self.selection)?,
+			screen_row: self
+				.selection
+				.saturating_sub(self.scroll_top.get()),
+		})
+	}
+
 	fn jump(&mut self, target: usize, center: bool) -> bool {
 		if target == self.selection {
 			return false;
 		}
+		if let Some(here) = self.position() {
+			self.jumps.record(here);
+		}
 		self.selection = target;
 		self.center_next_scroll.set(center);
+		true
+	}
+
+	pub fn can_go_forward(&self) -> bool {
+		self.commits.get_index(self.selection).is_some_and(|&id| {
+			self.jumps.can_go_forward(id, &self.commits)
+		})
+	}
+
+	fn history(&mut self, action: Navigation) -> bool {
+		let Some(here) = self.position() else {
+			return false;
+		};
+		let Some((index, row)) =
+			self.jumps.step(action, here, &self.commits)
+		else {
+			return false;
+		};
+		let height = usize::from(
+			self.current_size.get().unwrap_or_default().1,
+		);
+		self.selection = index;
+		self.scroll_top.set(
+			index
+				.saturating_sub(row.min(height.saturating_sub(1)))
+				.min(self.commits.len().saturating_sub(height)),
+		);
+		self.center_next_scroll.set(false);
 		true
 	}
 
@@ -795,18 +840,27 @@ impl Component for CommitList {
 	}
 
 	fn navigate(&mut self, action: Navigation) -> Result<()> {
-		let height = usize::from(
-			self.current_size.get().unwrap_or_default().1,
-		);
-		let (selected, top) = action.scroll(
-			self.selection,
-			self.scroll_top.get(),
-			height,
-			self.commits.len(),
-		);
-		self.selection = selected;
-		self.scroll_top.set(top);
-		self.center_next_scroll.set(false);
+		if matches!(
+			action,
+			Navigation::JumpBack
+				| Navigation::JumpForward
+				| Navigation::LastJump
+		) {
+			self.history(action);
+		} else {
+			let height = usize::from(
+				self.current_size.get().unwrap_or_default().1,
+			);
+			let (selected, top) = action.scroll(
+				self.selection,
+				self.scroll_top.get(),
+				height,
+				self.commits.len(),
+			);
+			self.selection = selected;
+			self.scroll_top.set(top);
+			self.center_next_scroll.set(false);
+		}
 		Ok(())
 	}
 
@@ -893,6 +947,7 @@ mod tests {
 				title: String::new().into_boxed_str(),
 				selection: 0,
 				match_positions: Vec::new(),
+				jumps: Jumps::default(),
 				highlights: Option::None,
 				refs: Arc::default(),
 				items: ItemBatch::default(),
@@ -1276,6 +1331,69 @@ mod tests {
 	}
 
 	#[test]
+	fn history_tracks_jumps_not_ordinary_movement() -> Result<()> {
+		let mut list = build_commit_list_with_some_commits();
+		list.commits = list.items.iter().map(|e| e.id).collect();
+		list.current_size.set(Some((80, 6)));
+		list.navigate(Navigation::ViewCenter)?;
+		assert_eq!(list.scroll_top.get(), 1);
+		assert!(!list.jump_match(true));
+		list.move_selection(ScrollType::Down)?;
+		list.navigate(Navigation::HalfPageDown)?;
+		assert_eq!((list.selection, list.scroll_top.get()), (8, 4));
+		assert!(!list.history(Navigation::JumpBack));
+		list.move_selection(ScrollType::End)?;
+		list.scroll_top.set(14);
+		assert!(list.history(Navigation::JumpBack));
+		assert_eq!((list.selection, list.scroll_top.get()), (8, 4));
+		assert!(!list.history(Navigation::JumpBack));
+		assert!(list.history(Navigation::JumpForward));
+		assert_eq!((list.selection, list.scroll_top.get()), (19, 14));
+		assert!(list.history(Navigation::LastJump));
+		assert_eq!(list.selection, 8);
+		assert!(list.history(Navigation::LastJump));
+		assert_eq!(list.selection, 19);
+		assert!(list.history(Navigation::JumpBack));
+		list.move_selection(ScrollType::Home)?;
+		assert!(!list.history(Navigation::JumpForward));
+		Ok(())
+	}
+
+	#[test]
+	fn history_relocates_ids_skips_missing_entries_and_fits_resizes()
+	{
+		let mut list = build_commit_list_with_some_commits();
+		list.commits = list.items.iter().map(|e| e.id).collect();
+		let saved = list.commits[4];
+		list.jump(2, true);
+		list.jump(12, true);
+		list.commits.shift_remove_index(2);
+		list.selection = 11;
+		list.current_size.set(Some((80, 2)));
+		assert!(list.history(Navigation::JumpBack));
+		assert!(list.can_go_forward());
+		list.commits.shift_remove_index(11);
+		assert!(!list.can_go_forward());
+		assert_eq!(list.commits[list.selection], saved);
+		assert_eq!((list.selection, list.scroll_top.get()), (3, 2));
+		assert!(!list.history(Navigation::JumpBack));
+	}
+
+	#[test]
+	fn history_is_bounded_and_ignores_no_op_jumps() {
+		let mut list = build_commit_list_with_some_commits();
+		list.commits = list.items.iter().map(|e| e.id).collect();
+		for n in 0..150 {
+			assert!(list.jump(n % 20, true));
+			assert!(!list.jump(n % 20, true));
+		}
+		for _ in 0..100 {
+			assert!(list.history(Navigation::JumpBack));
+		}
+		assert!(!list.history(Navigation::JumpBack));
+	}
+
+	#[test]
 	fn match_jumps_wrap_from_an_unmatched_row() -> Result<()> {
 		let mut list = build_commit_list_with_some_commits();
 		list.commits = list.items.iter().map(|e| e.id).collect();
@@ -1286,6 +1404,9 @@ mod tests {
 		assert_eq!(list.highlighted_selection_info(), (1, 2));
 		assert!(list.jump_match(true));
 		assert_eq!(list.selection, 7);
+		assert!(list.history(Navigation::JumpBack));
+		assert_eq!(list.selection, 4);
+		assert!(list.history(Navigation::JumpForward));
 		assert!(list.jump_match(true));
 		assert_eq!(list.selection, 2);
 		list.move_selection(ScrollType::Home)?;

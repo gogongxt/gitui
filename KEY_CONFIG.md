@@ -45,6 +45,7 @@ Press `Esc` or your `exit_popup` key to cancel. A sequence times out one second 
 | Lists and documents | `gg` / `G` | Go to the top / bottom (`Home` / `End` still work) | `Home` / `End` |
 | Panes with a selected row | `zz` / `zt` / `zb` | Keep the selection and place it at the center / top / bottom, as far as the edges allow | `ViewCenter` / `ViewTop` / `ViewBottom` |
 | Log | `gh` | Select HEAD, like `Alt+h`, without checking anything out | `LogJumpHead` |
+| Log | `''` | Swap the current and last jump positions | `LastJump` |
 | Log | `]m` / `[m` | Next / previous commit on HEAD's first-parent chain | `NextMainline` / `PreviousMainline` |
 | Log | `]M` / `[M` | Next / previous merge commit | `NextMerge` / `PreviousMerge` |
 | Log | `]t` / `[t` | Next / previous tagged commit | `NextTag` / `PreviousTag` |
@@ -62,8 +63,13 @@ In Log and Diff, `]` moves down and `[` moves up, without wrapping. Log jumps us
 | --- | --- | --- |
 | `Ctrl+d` / `Ctrl+u` | Down / up half a pane | `half_page_down` / `half_page_up` |
 | `Ctrl+f` / `Ctrl+b` | Down / up one pane | `full_page_down` / `full_page_up` |
+| `Ctrl+o` / `Ctrl+i` | Back / forward in Log jump history | `log_jump_back` / `log_jump_forward` |
 
 `PageUp` and `PageDown` remain available. `1`–`6` switch tabs immediately.
+
+Log remembers up to 100 jump positions by commit ID and screen row, not every cursor or page movement. Jumps include `gg`, `G`, HEAD, a commit hash, search results and bracket motions. A new jump after going back clears forward history. Entries missing from the current history are skipped.
+
+**Tab and Ctrl+i:** Many terminals send the same key for both. With the default bindings, `Tab` in Log goes forward only when there is a forward jump to restore. Otherwise it switches tabs. A distinct `Ctrl+i` never switches tabs. Remap `log_jump_forward` to keep `Tab` exclusively for tab switching.
 
 ### Custom sequences
 
@@ -80,7 +86,7 @@ The `sequences` list in `key_bindings.ron` **replaces** the default sequences, n
 )
 ```
 
-Additional sequence targets: `HalfPageUp`, `HalfPageDown`, `PageUp`, `PageDown` and `LogToggleGraph`. Sequences are case-sensitive strings of printable characters. Single-key bindings take priority over sequences starting with that key. If one sequence is identical to or a prefix of another, the first valid entry wins. GitUI skips aliases whose remapped target key could run another command.
+Additional sequence targets: `HalfPageUp`, `HalfPageDown`, `PageUp`, `PageDown`, `JumpBack`, `JumpForward` and `LogToggleGraph`. Sequences are case-sensitive strings of printable characters. Single-key bindings take priority over sequences starting with that key. If one sequence is identical to or a prefix of another, the first valid entry wins. GitUI skips aliases whose remapped target key could run another command.
 
 Older Vim configurations that bind `home` to `g` and `end` to `G` get the new defaults in memory without changing the file. Add `sequences: Some([])` to keep single-press `g` and disable sequences. To define your own `g` sequences, remove those two old bindings first. Old `page_up` / `page_down` pairs of `Ctrl+u` / `Ctrl+d` or `Ctrl+b` / `Ctrl+f` are recognized as half- or full-page motions unless the corresponding new fields are explicitly set.
 

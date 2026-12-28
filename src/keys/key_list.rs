@@ -110,6 +110,8 @@ define_keys! {
 	half_page_down: KeyCode::Char('d'), CONTROL;
 	full_page_up: KeyCode::Char('b'), CONTROL;
 	full_page_down: KeyCode::Char('f'), CONTROL;
+	log_jump_back: KeyCode::Char('o'), CONTROL;
+	log_jump_forward: KeyCode::Char('i'), CONTROL;
 	shift_up: KeyCode::Up, SHIFT;
 	shift_down: KeyCode::Down, SHIFT;
 	enter: KeyCode::Enter;
@@ -216,6 +218,8 @@ impl KeysList {
 			(&mut self.half_page_down, patch.half_page_down),
 			(&mut self.full_page_up, patch.full_page_up),
 			(&mut self.full_page_down, patch.full_page_down),
+			(&mut self.log_jump_back, patch.log_jump_back),
+			(&mut self.log_jump_forward, patch.log_jump_forward),
 		] {
 			if custom.is_none() && patch.explicit(*binding) {
 				*binding = unbound;
@@ -274,12 +278,24 @@ impl KeysList {
 		})
 	}
 
-	pub const fn motions(&self) -> [(GituiKeyEvent, Navigation); 4] {
+	pub fn tab_aliases_forward(&self) -> bool {
+		let tab =
+			GituiKeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+		let ctrl_i = GituiKeyEvent::new(
+			KeyCode::Char('i'),
+			KeyModifiers::CONTROL,
+		);
+		self.tab_toggle == tab && self.log_jump_forward == ctrl_i
+	}
+
+	pub const fn motions(&self) -> [(GituiKeyEvent, Navigation); 6] {
 		[
 			(self.half_page_up, Navigation::HalfPageUp),
 			(self.half_page_down, Navigation::HalfPageDown),
 			(self.full_page_up, Navigation::PageUp),
 			(self.full_page_down, Navigation::PageDown),
+			(self.log_jump_back, Navigation::JumpBack),
+			(self.log_jump_forward, Navigation::JumpForward),
 		]
 	}
 
@@ -384,6 +400,7 @@ mod tests {
 		let keys = keymap(
 			r#"(
 			open_help: Some((code: Char('d'), modifiers: "CONTROL")),
+			log_jump_forward: Some((code: Char('h'), modifiers: "")),
 			full_page_up: Some((code: F(8), modifiers: "")),
 		)"#,
 		)?;
@@ -398,9 +415,14 @@ mod tests {
 		};
 		let help = (&keys.open_help).into();
 		assert_eq!(send(help), Some(ResolvedKey::Key(help)));
+		assert!(!keys.tab_aliases_forward());
 		assert_eq!(
 			send(KeyCode::F(8).into()),
 			Some(ResolvedKey::Navigate(Navigation::PageUp))
+		);
+		assert_eq!(
+			send(KeyCode::Char('h').into()),
+			Some(ResolvedKey::Navigate(Navigation::JumpForward))
 		);
 		assert_eq!(send(KeyCode::Char('g').into()), None);
 		assert_eq!(

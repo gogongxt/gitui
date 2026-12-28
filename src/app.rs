@@ -1213,13 +1213,22 @@ impl App {
 				|| force_all,
 		));
 
+		let tab_is_forward =
+			!force_all && self.revlog.tab_is_forward();
 		res.push(
 			CommandInfo::new(
-				strings::commands::toggle_tabs(&self.key_config),
+				strings::commands::toggle_tabs(
+					&self.key_config,
+					tab_is_forward,
+				),
 				true,
 				!self.any_popup_visible(),
 			)
-			.order(order::NAV),
+			.order(if tab_is_forward {
+				order::PRIORITY
+			} else {
+				order::NAV
+			}),
 		);
 		res.push(
 			CommandInfo::new(

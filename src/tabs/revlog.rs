@@ -212,6 +212,14 @@ impl Revlog {
 		Ok(())
 	}
 
+	// Most terminals encode Ctrl+i as Tab. Only reinterpret the default
+	// binding when the current scope contains a forward destination.
+	pub fn tab_is_forward(&self) -> bool {
+		self.visible
+			&& self.key_config.keys.tab_aliases_forward()
+			&& self.list.can_go_forward()
+	}
+
 	fn selected_commit(&self) -> Option<CommitId> {
 		self.list.selected_entry().map(|e| e.id)
 	}
@@ -505,6 +513,14 @@ impl Component for Revlog {
 	#[allow(clippy::too_many_lines)]
 	fn event(&mut self, ev: &Event) -> Result<EventState> {
 		if self.visible {
+			if let Event::Key(key) = ev {
+				if key_match(key, self.key_config.keys.tab_toggle)
+					&& self.tab_is_forward()
+				{
+					self.navigate(Navigation::JumpForward)?;
+					return Ok(EventState::Consumed);
+				}
+			}
 			let event_used = self.list.event(ev)?;
 
 			if event_used.is_consumed() {

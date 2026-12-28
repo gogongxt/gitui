@@ -15,6 +15,9 @@ pub enum Navigation {
 	ViewTop,
 	ViewCenter,
 	ViewBottom,
+	JumpBack,
+	JumpForward,
+	LastJump,
 	NextMainline,
 	PreviousMainline,
 	NextMerge,
@@ -54,6 +57,7 @@ impl Navigation {
 			("zz", Self::ViewCenter),
 			("zt", Self::ViewTop),
 			("zb", Self::ViewBottom),
+			("''", Self::LastJump),
 			("]m", Self::NextMainline),
 			("[m", Self::PreviousMainline),
 			("]M", Self::NextMerge),
@@ -84,6 +88,9 @@ impl Navigation {
 		match self {
 			Self::LogJumpHead
 			| Self::LogToggleGraph
+			| Self::JumpBack
+			| Self::JumpForward
+			| Self::LastJump
 			| Self::NextMainline
 			| Self::PreviousMainline
 			| Self::NextMerge

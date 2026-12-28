@@ -288,6 +288,49 @@ mod tests {
 	}
 
 	#[test]
+	fn log_tab_only_moves_forward_when_a_destination_exists(
+	) -> anyhow::Result<()> {
+		let (dir, repo) = git2_testing::repo_init();
+		let parent = repo.head()?.peel_to_commit()?;
+		let sig = repo.signature()?;
+		repo.commit(
+			Some("HEAD"),
+			&sig,
+			&sig,
+			"second",
+			&parent.tree()?,
+			&[&parent],
+		)?;
+		let mut gitui = test_app(
+			dir.path().to_owned().into(),
+			&KeyConfig::default(),
+		);
+		let mut terminal = Terminal::new(TestBackend::new(90, 14))?;
+		gitui.input_event(KeyCode::Char('2'), KeyModifiers::NONE);
+		gitui.wait_for_async_git_notification(
+			AsyncGitNotification::Log,
+		);
+		gitui.update();
+		let mut send = |code, modifiers| -> anyhow::Result<String> {
+			gitui.input_event(code, modifiers);
+			gitui.draw(&mut terminal)?;
+			Ok(terminal.backend().to_string())
+		};
+		assert!(send(KeyCode::Char('G'), KeyModifiers::SHIFT)?
+			.contains("All refs 1/2"));
+		let back = send(KeyCode::Char('o'), KeyModifiers::CONTROL)?;
+		assert!(back.contains("All refs 2/2"));
+		assert!(back.contains("Forward [^i/⇥]"));
+		assert!(send(KeyCode::Tab, KeyModifiers::NONE)?
+			.contains("All refs 1/2"));
+		assert!(send(KeyCode::Char('i'), KeyModifiers::CONTROL)?
+			.contains("All refs 1/2"));
+		assert!(send(KeyCode::Tab, KeyModifiers::NONE)?
+			.contains("┌Files at"));
+		Ok(())
+	}
+
+	#[test]
 	fn gitui_starts() {
 		apply_common_filters!();
 
