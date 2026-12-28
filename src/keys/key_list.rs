@@ -1,3 +1,5 @@
+use super::navigation::Navigation;
+use crate::queue::AppTabs;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::{Deserialize, Serialize};
 use std::{fs::File, path::PathBuf};
@@ -11,6 +13,10 @@ pub struct GituiKeyEvent {
 }
 
 impl GituiKeyEvent {
+	const fn character(c: char) -> Self {
+		Self::new(KeyCode::Char(c), KeyModifiers::NONE)
+	}
+
 	pub const fn new(code: KeyCode, modifiers: KeyModifiers) -> Self {
 		Self { code, modifiers }
 	}
@@ -34,221 +40,249 @@ impl From<&GituiKeyEvent> for KeyEvent {
 	}
 }
 
-#[derive(Debug, Clone, Patch)]
-#[patch(attribute(derive(Deserialize, Debug)))]
-pub struct KeysList {
-	pub tab_status: GituiKeyEvent,
-	pub tab_log: GituiKeyEvent,
-	pub tab_files: GituiKeyEvent,
-	pub tab_stashing: GituiKeyEvent,
-	pub tab_stashes: GituiKeyEvent,
-	pub tab_reflog: GituiKeyEvent,
-	pub tab_toggle: GituiKeyEvent,
-	pub tab_toggle_reverse: GituiKeyEvent,
-	pub toggle_workarea: GituiKeyEvent,
-	pub exit: GituiKeyEvent,
-	pub quit: GituiKeyEvent,
-	pub exit_popup: GituiKeyEvent,
-	pub open_commit: GituiKeyEvent,
-	pub open_commit_editor: GituiKeyEvent,
-	pub open_help: GituiKeyEvent,
-	pub open_options: GituiKeyEvent,
-	pub move_left: GituiKeyEvent,
-	pub move_right: GituiKeyEvent,
-	pub move_up: GituiKeyEvent,
-	pub move_down: GituiKeyEvent,
-	pub tree_collapse_recursive: GituiKeyEvent,
-	pub tree_expand_recursive: GituiKeyEvent,
-	pub home: GituiKeyEvent,
-	pub end: GituiKeyEvent,
-	pub popup_up: GituiKeyEvent,
-	pub popup_down: GituiKeyEvent,
-	pub page_down: GituiKeyEvent,
-	pub page_up: GituiKeyEvent,
-	pub shift_up: GituiKeyEvent,
-	pub shift_down: GituiKeyEvent,
-	pub enter: GituiKeyEvent,
-	pub blame: GituiKeyEvent,
-	pub file_history: GituiKeyEvent,
-	pub edit_file: GituiKeyEvent,
-	pub status_stage_all: GituiKeyEvent,
-	pub status_reset_item: GituiKeyEvent,
-	pub status_ignore_file: GituiKeyEvent,
-	pub diff_stage_lines: GituiKeyEvent,
-	pub diff_reset_lines: GituiKeyEvent,
-	pub stashing_save: GituiKeyEvent,
-	pub stashing_toggle_untracked: GituiKeyEvent,
-	pub stashing_toggle_index: GituiKeyEvent,
-	pub stash_apply: GituiKeyEvent,
-	pub stash_open: GituiKeyEvent,
-	pub stash_drop: GituiKeyEvent,
-	pub stash_pop: GituiKeyEvent,
-	pub cmd_bar_toggle: GituiKeyEvent,
-	pub log_tag_commit: GituiKeyEvent,
-	pub log_mark_commit: GituiKeyEvent,
-	pub log_checkout_commit: GituiKeyEvent,
-	pub log_reset_commit: GituiKeyEvent,
-	pub log_reword_commit: GituiKeyEvent,
-	pub log_find: GituiKeyEvent,
-	pub find_commit_sha: GituiKeyEvent,
-	pub commit_amend: GituiKeyEvent,
-	pub toggle_signoff: GituiKeyEvent,
-	pub toggle_verify: GituiKeyEvent,
-	pub copy: GituiKeyEvent,
-	pub copy_path: GituiKeyEvent,
-	pub create_branch: GituiKeyEvent,
-	pub rename_branch: GituiKeyEvent,
-	pub select_branch: GituiKeyEvent,
-	pub delete_branch: GituiKeyEvent,
-	pub merge_branch: GituiKeyEvent,
-	pub rebase_branch: GituiKeyEvent,
-	pub reset_branch: GituiKeyEvent,
-	pub compare_commits: GituiKeyEvent,
-	pub tags: GituiKeyEvent,
-	pub delete_tag: GituiKeyEvent,
-	pub select_tag: GituiKeyEvent,
-	pub push: GituiKeyEvent,
-	pub open_file_tree: GituiKeyEvent,
-	pub file_find: GituiKeyEvent,
-	pub branch_find: GituiKeyEvent,
-	pub force_push: GituiKeyEvent,
-	pub fetch: GituiKeyEvent,
-	pub pull: GituiKeyEvent,
-	pub abort_merge: GituiKeyEvent,
-	pub undo_commit: GituiKeyEvent,
-	pub diff_hunk_next: GituiKeyEvent,
-	pub diff_hunk_prev: GituiKeyEvent,
-	pub diff_line_start: GituiKeyEvent,
-	pub diff_line_end: GituiKeyEvent,
-	pub stage_unstage_item: GituiKeyEvent,
-	pub tag_annotate: GituiKeyEvent,
-	pub view_submodules: GituiKeyEvent,
-	pub view_remotes: GituiKeyEvent,
-	pub update_remote_name: GituiKeyEvent,
-	pub update_remote_url: GituiKeyEvent,
-	pub add_remote: GituiKeyEvent,
-	pub delete_remote: GituiKeyEvent,
-	pub view_submodule_parent: GituiKeyEvent,
-	pub update_submodule: GituiKeyEvent,
-	pub commit_history_next: GituiKeyEvent,
-	pub commit: GituiKeyEvent,
-	pub newline: GituiKeyEvent,
-	pub goto_line: GituiKeyEvent,
-	pub diff_mode_toggle: GituiKeyEvent,
-	pub log_toggle_graph: GituiKeyEvent,
-	pub log_jump_head: GituiKeyEvent,
+// Declare each binding once so sequence prefixes can be checked against
+// every single-key shortcut, including future additions.
+macro_rules! define_keys {
+	($($name:ident: $code:expr $(, $modifier:ident)?;)+) => {
+		#[derive(Debug, Clone, Patch)]
+		#[patch(attribute(derive(Deserialize, Debug)))]
+		pub struct KeysList {
+			$(pub $name: GituiKeyEvent,)+
+			pub sequences: Vec<(String, Navigation)>,
+		}
+
+		impl Default for KeysList {
+			fn default() -> Self {
+				Self {
+					$($name: GituiKeyEvent::new(
+						$code,
+						KeyModifiers::NONE $(| KeyModifiers::$modifier)?,
+					),)+
+					sequences: Navigation::defaults(),
+				}
+			}
+		}
+
+		impl KeysListPatch {
+			fn explicit(&self, key: GituiKeyEvent) -> bool {
+				$(self.$name == Some(key))||+
+			}
+		}
+
+		impl KeysList {
+			fn binding_count(&self, key: GituiKeyEvent) -> usize {
+				[$(self.$name,)+].iter().filter(|&&k| k == key).count()
+			}
+		}
+	};
 }
 
-#[rustfmt::skip]
-impl Default for KeysList {
-	#[allow(clippy::too_many_lines)]
-	fn default() -> Self {
-		Self {
-			tab_status: GituiKeyEvent::new(KeyCode::Char('1'), KeyModifiers::empty()),
-			tab_log: GituiKeyEvent::new(KeyCode::Char('2'),  KeyModifiers::empty()),
-			tab_files: GituiKeyEvent::new(KeyCode::Char('3'),  KeyModifiers::empty()),
-			tab_stashing: GituiKeyEvent::new(KeyCode::Char('4'),  KeyModifiers::empty()),
-			tab_stashes: GituiKeyEvent::new(KeyCode::Char('5'),  KeyModifiers::empty()),
-			tab_reflog: GituiKeyEvent::new(KeyCode::Char('6'),  KeyModifiers::empty()),
-			tab_toggle: GituiKeyEvent::new(KeyCode::Tab,  KeyModifiers::empty()),
-			tab_toggle_reverse: GituiKeyEvent::new(KeyCode::BackTab,  KeyModifiers::SHIFT),
-			toggle_workarea: GituiKeyEvent::new(KeyCode::Char('w'),  KeyModifiers::empty()),
-			exit: GituiKeyEvent::new(KeyCode::Char('c'),  KeyModifiers::CONTROL),
-			quit: GituiKeyEvent::new(KeyCode::Char('q'),  KeyModifiers::empty()),
-			exit_popup: GituiKeyEvent::new(KeyCode::Esc,  KeyModifiers::empty()),
-			open_commit: GituiKeyEvent::new(KeyCode::Char('c'),  KeyModifiers::empty()),
-			open_commit_editor: GituiKeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL),
-			open_help: GituiKeyEvent::new(KeyCode::Char('h'),  KeyModifiers::empty()),
-			open_options: GituiKeyEvent::new(KeyCode::Char('o'),  KeyModifiers::empty()),
-			move_left: GituiKeyEvent::new(KeyCode::Left,  KeyModifiers::empty()),
-			move_right: GituiKeyEvent::new(KeyCode::Right,  KeyModifiers::empty()),
-			tree_collapse_recursive: GituiKeyEvent::new(KeyCode::Left,  KeyModifiers::SHIFT),
-			tree_expand_recursive: GituiKeyEvent::new(KeyCode::Right,  KeyModifiers::SHIFT),
-			home: GituiKeyEvent::new(KeyCode::Home,  KeyModifiers::empty()),
-			end: GituiKeyEvent::new(KeyCode::End,  KeyModifiers::empty()),
-			move_up: GituiKeyEvent::new(KeyCode::Up,  KeyModifiers::empty()),
-			move_down: GituiKeyEvent::new(KeyCode::Down,  KeyModifiers::empty()),
-			popup_up: GituiKeyEvent::new(KeyCode::Up,  KeyModifiers::empty()),
-			popup_down: GituiKeyEvent::new(KeyCode::Down,  KeyModifiers::empty()),
-			page_down: GituiKeyEvent::new(KeyCode::PageDown,  KeyModifiers::empty()),
-			page_up: GituiKeyEvent::new(KeyCode::PageUp,  KeyModifiers::empty()),
-			shift_up: GituiKeyEvent::new(KeyCode::Up,  KeyModifiers::SHIFT),
-			shift_down: GituiKeyEvent::new(KeyCode::Down,  KeyModifiers::SHIFT),
-			enter: GituiKeyEvent::new(KeyCode::Enter,  KeyModifiers::empty()),
-			blame: GituiKeyEvent::new(KeyCode::Char('B'),  KeyModifiers::SHIFT),
-			file_history: GituiKeyEvent::new(KeyCode::Char('H'),  KeyModifiers::SHIFT),
-			edit_file: GituiKeyEvent::new(KeyCode::Char('e'),  KeyModifiers::empty()),
-			status_stage_all: GituiKeyEvent::new(KeyCode::Char('a'),  KeyModifiers::empty()),
-			status_reset_item: GituiKeyEvent::new(KeyCode::Char('D'),  KeyModifiers::SHIFT),
-			diff_reset_lines: GituiKeyEvent::new(KeyCode::Char('d'),  KeyModifiers::empty()),
-			status_ignore_file: GituiKeyEvent::new(KeyCode::Char('i'),  KeyModifiers::empty()),
-			diff_stage_lines: GituiKeyEvent::new(KeyCode::Char('s'),  KeyModifiers::empty()),
-			stashing_save: GituiKeyEvent::new(KeyCode::Char('s'),  KeyModifiers::empty()),
-			stashing_toggle_untracked: GituiKeyEvent::new(KeyCode::Char('u'),  KeyModifiers::empty()),
-			stashing_toggle_index: GituiKeyEvent::new(KeyCode::Char('i'),  KeyModifiers::empty()),
-			stash_apply: GituiKeyEvent::new(KeyCode::Char('a'),  KeyModifiers::empty()),
-			stash_open: GituiKeyEvent::new(KeyCode::Right,  KeyModifiers::empty()),
-			stash_drop: GituiKeyEvent::new(KeyCode::Char('D'),  KeyModifiers::SHIFT),
-			stash_pop: GituiKeyEvent::new(KeyCode::Char('p'),  KeyModifiers::empty()),
-			cmd_bar_toggle: GituiKeyEvent::new(KeyCode::Char('.'),  KeyModifiers::empty()),
-			log_tag_commit: GituiKeyEvent::new(KeyCode::Char('t'),  KeyModifiers::empty()),
-			log_mark_commit: GituiKeyEvent::new(KeyCode::Char(' '),  KeyModifiers::empty()),
-			log_checkout_commit: GituiKeyEvent { code: KeyCode::Char('S'), modifiers: KeyModifiers::SHIFT },
-			log_reset_commit: GituiKeyEvent { code: KeyCode::Char('R'), modifiers: KeyModifiers::SHIFT },
-			log_reword_commit: GituiKeyEvent { code: KeyCode::Char('r'), modifiers: KeyModifiers::empty() },
-			log_find: GituiKeyEvent { code: KeyCode::Char('f'), modifiers: KeyModifiers::empty() },
-			find_commit_sha: GituiKeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
-			commit_amend: GituiKeyEvent::new(KeyCode::Char('a'),  KeyModifiers::CONTROL),
-			toggle_signoff: GituiKeyEvent::new(KeyCode::Char('s'),  KeyModifiers::CONTROL),
-			toggle_verify: GituiKeyEvent::new(KeyCode::Char('f'),  KeyModifiers::CONTROL),
-			copy: GituiKeyEvent::new(KeyCode::Char('y'),  KeyModifiers::empty()),
-			copy_path: GituiKeyEvent::new(KeyCode::Char('Y'),  KeyModifiers::SHIFT),
-			create_branch: GituiKeyEvent::new(KeyCode::Char('c'),  KeyModifiers::empty()),
-			rename_branch: GituiKeyEvent::new(KeyCode::Char('r'),  KeyModifiers::empty()),
-			select_branch: GituiKeyEvent::new(KeyCode::Char('b'),  KeyModifiers::empty()),
-			delete_branch: GituiKeyEvent::new(KeyCode::Char('D'),  KeyModifiers::SHIFT),
-			merge_branch: GituiKeyEvent::new(KeyCode::Char('m'),  KeyModifiers::empty()),
-			rebase_branch: GituiKeyEvent::new(KeyCode::Char('R'),  KeyModifiers::SHIFT),
-			reset_branch: GituiKeyEvent::new(KeyCode::Char('s'),  KeyModifiers::empty()),
-			compare_commits: GituiKeyEvent::new(KeyCode::Char('C'),  KeyModifiers::SHIFT),
-			tags: GituiKeyEvent::new(KeyCode::Char('T'),  KeyModifiers::SHIFT),
-			delete_tag: GituiKeyEvent::new(KeyCode::Char('D'),  KeyModifiers::SHIFT),
-			select_tag: GituiKeyEvent::new(KeyCode::Enter,  KeyModifiers::empty()),
-			push: GituiKeyEvent::new(KeyCode::Char('p'),  KeyModifiers::empty()),
-			force_push: GituiKeyEvent::new(KeyCode::Char('P'),  KeyModifiers::SHIFT),
-			undo_commit: GituiKeyEvent::new(KeyCode::Char('U'),  KeyModifiers::SHIFT),
-			fetch: GituiKeyEvent::new(KeyCode::Char('F'),  KeyModifiers::SHIFT),
-			pull: GituiKeyEvent::new(KeyCode::Char('f'),  KeyModifiers::empty()),
-			abort_merge: GituiKeyEvent::new(KeyCode::Char('A'),  KeyModifiers::SHIFT),
-			open_file_tree: GituiKeyEvent::new(KeyCode::Char('F'),  KeyModifiers::SHIFT),
-			file_find: GituiKeyEvent::new(KeyCode::Char('f'),  KeyModifiers::empty()),
-			branch_find: GituiKeyEvent::new(KeyCode::Char('f'),  KeyModifiers::empty()),
-			diff_hunk_next: GituiKeyEvent::new(KeyCode::Char('n'),  KeyModifiers::empty()),
-			diff_hunk_prev: GituiKeyEvent::new(KeyCode::Char('p'),  KeyModifiers::empty()),
-			diff_line_start: GituiKeyEvent::new(KeyCode::Char('0'),  KeyModifiers::empty()),
-			diff_line_end: GituiKeyEvent::new(KeyCode::Char('$'),  KeyModifiers::empty()),
-			stage_unstage_item: GituiKeyEvent::new(KeyCode::Enter,  KeyModifiers::empty()),
-			tag_annotate: GituiKeyEvent::new(KeyCode::Char('a'),  KeyModifiers::CONTROL),
-			view_submodules: GituiKeyEvent::new(KeyCode::Char('S'),  KeyModifiers::SHIFT),
-			view_remotes: GituiKeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
-			update_remote_name: GituiKeyEvent::new(KeyCode::Char('n'),KeyModifiers::NONE),
-			update_remote_url: GituiKeyEvent::new(KeyCode::Char('u'),KeyModifiers::NONE),
-			add_remote: GituiKeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
-			delete_remote: GituiKeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
-			view_submodule_parent: GituiKeyEvent::new(KeyCode::Char('p'),  KeyModifiers::empty()),
-			update_submodule: GituiKeyEvent::new(KeyCode::Char('u'),  KeyModifiers::empty()),
-			commit_history_next: GituiKeyEvent::new(KeyCode::Char('n'),  KeyModifiers::CONTROL),
-			commit: GituiKeyEvent::new(KeyCode::Char('d'),  KeyModifiers::CONTROL),
-			newline: GituiKeyEvent::new(KeyCode::Enter,  KeyModifiers::empty()),
-			goto_line: GituiKeyEvent::new(KeyCode::Char('L'),  KeyModifiers::SHIFT),
-			diff_mode_toggle: GituiKeyEvent::new(KeyCode::Char('p'),  KeyModifiers::ALT),
-			log_toggle_graph: GituiKeyEvent::new(KeyCode::Char('p'),  KeyModifiers::ALT),
-			log_jump_head: GituiKeyEvent::new(KeyCode::Char('h'), KeyModifiers::ALT),
-		}
-	}
+define_keys! {
+	tab_status: KeyCode::Char('1');
+	tab_log: KeyCode::Char('2');
+	tab_files: KeyCode::Char('3');
+	tab_stashing: KeyCode::Char('4');
+	tab_stashes: KeyCode::Char('5');
+	tab_reflog: KeyCode::Char('6');
+	tab_toggle: KeyCode::Tab;
+	tab_toggle_reverse: KeyCode::BackTab, SHIFT;
+	toggle_workarea: KeyCode::Char('w');
+	exit: KeyCode::Char('c'), CONTROL;
+	quit: KeyCode::Char('q');
+	exit_popup: KeyCode::Esc;
+	open_commit: KeyCode::Char('c');
+	open_commit_editor: KeyCode::Char('e'), CONTROL;
+	open_help: KeyCode::Char('h');
+	open_options: KeyCode::Char('o');
+	move_left: KeyCode::Left;
+	move_right: KeyCode::Right;
+	tree_collapse_recursive: KeyCode::Left, SHIFT;
+	tree_expand_recursive: KeyCode::Right, SHIFT;
+	home: KeyCode::Home;
+	end: KeyCode::End;
+	move_up: KeyCode::Up;
+	move_down: KeyCode::Down;
+	popup_up: KeyCode::Up;
+	popup_down: KeyCode::Down;
+	page_down: KeyCode::PageDown;
+	page_up: KeyCode::PageUp;
+	half_page_up: KeyCode::Char('u'), CONTROL;
+	half_page_down: KeyCode::Char('d'), CONTROL;
+	full_page_up: KeyCode::Char('b'), CONTROL;
+	full_page_down: KeyCode::Char('f'), CONTROL;
+	shift_up: KeyCode::Up, SHIFT;
+	shift_down: KeyCode::Down, SHIFT;
+	enter: KeyCode::Enter;
+	blame: KeyCode::Char('B'), SHIFT;
+	file_history: KeyCode::Char('H'), SHIFT;
+	edit_file: KeyCode::Char('e');
+	status_stage_all: KeyCode::Char('a');
+	status_reset_item: KeyCode::Char('D'), SHIFT;
+	diff_reset_lines: KeyCode::Char('d');
+	status_ignore_file: KeyCode::Char('i');
+	diff_stage_lines: KeyCode::Char('s');
+	stashing_save: KeyCode::Char('s');
+	stashing_toggle_untracked: KeyCode::Char('u');
+	stashing_toggle_index: KeyCode::Char('i');
+	stash_apply: KeyCode::Char('a');
+	stash_open: KeyCode::Right;
+	stash_drop: KeyCode::Char('D'), SHIFT;
+	stash_pop: KeyCode::Char('p');
+	cmd_bar_toggle: KeyCode::Char('.');
+	log_tag_commit: KeyCode::Char('t');
+	log_mark_commit: KeyCode::Char(' ');
+	log_checkout_commit: KeyCode::Char('S'), SHIFT;
+	log_reset_commit: KeyCode::Char('R'), SHIFT;
+	log_reword_commit: KeyCode::Char('r');
+	log_find: KeyCode::Char('f');
+	find_commit_sha: KeyCode::Char('j'), CONTROL;
+	commit_amend: KeyCode::Char('a'), CONTROL;
+	toggle_signoff: KeyCode::Char('s'), CONTROL;
+	toggle_verify: KeyCode::Char('f'), CONTROL;
+	copy: KeyCode::Char('y');
+	copy_path: KeyCode::Char('Y'), SHIFT;
+	create_branch: KeyCode::Char('c');
+	rename_branch: KeyCode::Char('r');
+	select_branch: KeyCode::Char('b');
+	delete_branch: KeyCode::Char('D'), SHIFT;
+	merge_branch: KeyCode::Char('m');
+	rebase_branch: KeyCode::Char('R'), SHIFT;
+	reset_branch: KeyCode::Char('s');
+	compare_commits: KeyCode::Char('C'), SHIFT;
+	tags: KeyCode::Char('T'), SHIFT;
+	delete_tag: KeyCode::Char('D'), SHIFT;
+	select_tag: KeyCode::Enter;
+	push: KeyCode::Char('p');
+	force_push: KeyCode::Char('P'), SHIFT;
+	undo_commit: KeyCode::Char('U'), SHIFT;
+	fetch: KeyCode::Char('F'), SHIFT;
+	pull: KeyCode::Char('f');
+	abort_merge: KeyCode::Char('A'), SHIFT;
+	open_file_tree: KeyCode::Char('F'), SHIFT;
+	file_find: KeyCode::Char('f');
+	branch_find: KeyCode::Char('f');
+	diff_hunk_next: KeyCode::Char('n');
+	diff_hunk_prev: KeyCode::Char('p');
+	diff_line_start: KeyCode::Char('0');
+	diff_line_end: KeyCode::Char('$');
+	stage_unstage_item: KeyCode::Enter;
+	tag_annotate: KeyCode::Char('a'), CONTROL;
+	view_submodules: KeyCode::Char('S'), SHIFT;
+	view_remotes: KeyCode::Char('r'), CONTROL;
+	update_remote_name: KeyCode::Char('n');
+	update_remote_url: KeyCode::Char('u');
+	add_remote: KeyCode::Char('a');
+	delete_remote: KeyCode::Char('r');
+	view_submodule_parent: KeyCode::Char('p');
+	update_submodule: KeyCode::Char('u');
+	commit_history_next: KeyCode::Char('n'), CONTROL;
+	commit: KeyCode::Char('d'), CONTROL;
+	newline: KeyCode::Enter;
+	goto_line: KeyCode::Char('L'), SHIFT;
+	diff_mode_toggle: KeyCode::Char('p'), ALT;
+	log_toggle_graph: KeyCode::Char('p'), ALT;
+	log_jump_head: KeyCode::Char('h'), ALT;
 }
 
 impl KeysList {
+	fn configure(&mut self, mut patch: KeysListPatch) {
+		// The old Vim example used g/G. An explicit sequence list,
+		// even an empty one, opts out of this in-memory migration.
+		if patch.sequences.is_none()
+			&& patch.home == Some(GituiKeyEvent::character('g'))
+			&& patch.end == Some(GituiKeyEvent::character('G'))
+		{
+			patch.home = None;
+			patch.end = None;
+		}
+		// Older Vim keymaps used the page fields for both Ctrl+u/d
+		// and Ctrl+b/f, before half and full pages had separate keys.
+		if (patch.page_up == Some(self.half_page_up)
+			&& patch.page_down == Some(self.half_page_down)
+			&& patch.half_page_up.is_none()
+			&& patch.half_page_down.is_none())
+			|| (patch.page_up == Some(self.full_page_up)
+				&& patch.page_down == Some(self.full_page_down)
+				&& patch.full_page_up.is_none()
+				&& patch.full_page_down.is_none())
+		{
+			patch.page_up = None;
+			patch.page_down = None;
+		}
+		let unbound =
+			GituiKeyEvent::new(KeyCode::Null, KeyModifiers::NONE);
+		for (binding, custom) in [
+			(&mut self.half_page_up, patch.half_page_up),
+			(&mut self.half_page_down, patch.half_page_down),
+			(&mut self.full_page_up, patch.full_page_up),
+			(&mut self.full_page_down, patch.full_page_down),
+		] {
+			if custom.is_none() && patch.explicit(*binding) {
+				*binding = unbound;
+			}
+		}
+		self.apply(patch);
+		let sequences = std::mem::take(&mut self.sequences);
+		for (keys, action) in sequences {
+			let Some(first) = keys.chars().next() else {
+				continue;
+			};
+			if keys.chars().any(char::is_control)
+				|| self.binding_count(GituiKeyEvent::character(first))
+					> 0
+			{
+				continue;
+			}
+			// Replaying a shared key could invoke an unrelated command.
+			// Graph and diff toggles deliberately share Alt+p in disjoint views.
+			if action.binding(self).is_some_and(|target| {
+				let shared = action == Navigation::LogToggleGraph
+					&& target == self.diff_mode_toggle;
+				self.binding_count(target) > 1 + usize::from(shared)
+			}) {
+				log::warn!(
+					"Ambiguous key for {action:?}, ignoring {keys}"
+				);
+				continue;
+			}
+			if self.sequences.iter().any(|(other, _)| {
+				other.starts_with(&keys) || keys.starts_with(other)
+			}) {
+				log::warn!("Ignoring ambiguous key sequence: {keys}");
+				continue;
+			}
+			self.sequences.push((keys, action));
+		}
+	}
+
+	pub const fn tab_bindings(
+		&self,
+	) -> [(AppTabs, GituiKeyEvent); 6] {
+		[
+			(AppTabs::Status, self.tab_status),
+			(AppTabs::Log, self.tab_log),
+			(AppTabs::Files, self.tab_files),
+			(AppTabs::Stashing, self.tab_stashing),
+			(AppTabs::Stashlist, self.tab_stashes),
+			(AppTabs::Reflog, self.tab_reflog),
+		]
+	}
+
+	pub fn direct_tab(&self, key: &KeyEvent) -> Option<AppTabs> {
+		self.tab_bindings().into_iter().find_map(|(tab, binding)| {
+			key_match(key, binding).then_some(tab)
+		})
+	}
+
+	pub const fn motions(&self) -> [(GituiKeyEvent, Navigation); 4] {
+		[
+			(self.half_page_up, Navigation::HalfPageUp),
+			(self.half_page_down, Navigation::HalfPageDown),
+			(self.full_page_up, Navigation::PageUp),
+			(self.full_page_down, Navigation::PageDown),
+		]
+	}
+
 	pub fn log_match_keys(&self) -> (GituiKeyEvent, GituiKeyEvent) {
 		let binding = |key, fallback| {
 			if key == self.move_up || key == self.move_down {
@@ -267,7 +301,7 @@ impl KeysList {
 		let mut keys_list = Self::default();
 		if let Ok(f) = File::open(file) {
 			match ron::de::from_reader::<_, KeysListPatch>(f) {
-				Ok(patch) => keys_list.apply(patch),
+				Ok(patch) => keys_list.configure(patch),
 				Err(e) => {
 					log::error!("KeysList parse error: {e}");
 				}
@@ -291,11 +325,165 @@ mod tests {
 			.expect("vim style config should exist");
 		let patch = ron::de::from_reader(f)
 			.expect("vim style config format incorrect");
-		keys_list.apply(patch);
+		keys_list.configure(patch);
+		assert_eq!(keys_list.sequences, Navigation::defaults());
 		assert_eq!(
 			keys_list.log_toggle_graph,
 			keys_list.diff_mode_toggle
 		);
+	}
+
+	fn keymap(ron: &str) -> anyhow::Result<KeysList> {
+		let mut file = NamedTempFile::new()?;
+		file.write_all(ron.as_bytes())?;
+		Ok(KeysList::init(file.path().to_path_buf()))
+	}
+
+	#[test]
+	fn legacy_vim_pair_supports_sequences_unless_opted_out(
+	) -> anyhow::Result<()> {
+		let bindings = r#"
+			home: Some((code: Char('g'), modifiers: "")),
+			end: Some((code: Char('G'), modifiers: "SHIFT")),
+			move_left: Some((code: Char('h'), modifiers: "")),
+		"#;
+		let keys = keymap(&format!("({bindings})"))?;
+		assert_eq!(keys.home.code, KeyCode::Home);
+		assert_eq!(keys.end.code, KeyCode::End);
+		assert_eq!(keys.move_left.code, KeyCode::Char('h'));
+		assert_eq!(keys.sequences, Navigation::defaults());
+		let keys =
+			keymap(&format!("({bindings} sequences: Some([]))"))?;
+		assert_eq!(keys.home.code, KeyCode::Char('g'));
+		assert_eq!(keys.end.code, KeyCode::Char('G'));
+		assert!(keys.sequences.is_empty());
+		Ok(())
+	}
+
+	#[test]
+	fn legacy_paging_pairs_keep_physical_page_keys(
+	) -> anyhow::Result<()> {
+		for (up, down) in [('u', 'd'), ('b', 'f')] {
+			let keys = keymap(&format!(
+				r#"(
+				page_up: Some((code: Char('{up}'), modifiers: "CONTROL")),
+				page_down: Some((code: Char('{down}'), modifiers: "CONTROL")),
+			)"#
+			))?;
+			assert_eq!(keys.page_up.code, KeyCode::PageUp);
+			assert_eq!(keys.page_down.code, KeyCode::PageDown);
+			assert_eq!(keys.motions(), KeysList::default().motions());
+		}
+		Ok(())
+	}
+
+	#[test]
+	fn explicit_bindings_override_motion_defaults(
+	) -> anyhow::Result<()> {
+		use crate::keys::{KeyScope, KeySequence, ResolvedKey};
+		let keys = keymap(
+			r#"(
+			open_help: Some((code: Char('d'), modifiers: "CONTROL")),
+			full_page_up: Some((code: F(8), modifiers: "")),
+		)"#,
+		)?;
+		let mut seq = KeySequence::default();
+		let mut send = |key| {
+			seq.resolve(
+				key,
+				KeyScope::Log,
+				&keys,
+				std::time::Instant::now(),
+			)
+		};
+		let help = (&keys.open_help).into();
+		assert_eq!(send(help), Some(ResolvedKey::Key(help)));
+		assert_eq!(
+			send(KeyCode::F(8).into()),
+			Some(ResolvedKey::Navigate(Navigation::PageUp))
+		);
+		assert_eq!(send(KeyCode::Char('g').into()), None);
+		assert_eq!(
+			send(KeyCode::Char('h').into()),
+			Some(ResolvedKey::Key((&keys.log_jump_head).into()))
+		);
+		Ok(())
+	}
+
+	#[test]
+	fn single_key_bindings_take_priority_over_sequences(
+	) -> anyhow::Result<()> {
+		let keys = keymap(
+			r#"(
+			log_toggle_graph: Some((code: Char('g'), modifiers: "")),
+			open_help: Some((code: Char('G'), modifiers: "SHIFT")),
+		)"#,
+		)?;
+		assert!(!keys
+			.sequences
+			.iter()
+			.any(|(s, _)| s.starts_with(['g', 'G'])));
+		assert_eq!(keys.log_toggle_graph.code, KeyCode::Char('g'));
+		assert_eq!(keys.open_help.code, KeyCode::Char('G'));
+		Ok(())
+	}
+
+	#[test]
+	fn aliases_skip_ambiguous_keys_but_allow_log_graph_toggle(
+	) -> anyhow::Result<()> {
+		let keys = keymap(
+			r#"(
+			home: Some((code: Char('q'), modifiers: "")),
+			sequences: Some([("gg", Home), ("gpg", LogToggleGraph),
+				("g\n", End)]),
+		)"#,
+		)?;
+		assert_eq!(keys.home, keys.quit);
+		assert_eq!(keys.log_toggle_graph, keys.diff_mode_toggle);
+		assert_eq!(
+			keys.sequences,
+			vec![("gpg".into(), Navigation::LogToggleGraph)]
+		);
+		Ok(())
+	}
+
+	#[test]
+	fn custom_sequences_follow_remapped_keys_and_reset_the_deadline(
+	) -> anyhow::Result<()> {
+		use crate::keys::{KeyScope, KeySequence, ResolvedKey};
+		use std::time::{Duration, Instant};
+		let keys = keymap(
+			r#"(
+			log_jump_head: Some((code: Char('x'), modifiers: "ALT")),
+			sequences: Some([("zxh", LogJumpHead), ("zxg", Home),
+				("zx", End), ("zxh", PageDown), ("", PageUp)]),
+		)"#,
+		)?;
+		assert_eq!(keys.sequences.len(), 2);
+		let mut seq = KeySequence::default();
+		let now = Instant::now();
+		let mut send = |c, ms| {
+			seq.resolve(
+				KeyCode::Char(c).into(),
+				KeyScope::Log,
+				&keys,
+				now + Duration::from_millis(ms),
+			)
+		};
+		assert_eq!(
+			send('g', 0),
+			Some(ResolvedKey::Key(KeyCode::Char('g').into()))
+		);
+		assert_eq!(send('z', 0), None);
+		assert_eq!(send('x', 700), None);
+		assert_eq!(
+			send('h', 1400),
+			Some(ResolvedKey::Key(KeyEvent::new(
+				KeyCode::Char('x'),
+				KeyModifiers::ALT
+			)))
+		);
+		Ok(())
 	}
 
 	#[test]

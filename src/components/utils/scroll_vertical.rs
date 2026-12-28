@@ -28,6 +28,30 @@ impl VerticalScroll {
 		self.top.set(0);
 	}
 
+	pub fn navigate(
+		&self,
+		action: crate::keys::Navigation,
+		selection: usize,
+		count: usize,
+	) -> usize {
+		let (next, top) = action.scroll(
+			selection,
+			self.top.get(),
+			self.visual_height.get(),
+			count,
+		);
+		self.top.set(top);
+		next
+	}
+
+	pub fn page(&self, action: crate::keys::Navigation) {
+		self.top.set(
+			action
+				.page_offset(self.top.get(), self.visual_height.get())
+				.min(self.max_top.get()),
+		);
+	}
+
 	pub fn move_top(&self, move_type: ScrollType) -> bool {
 		let old = self.top.get();
 		let max = self.max_top.get();
@@ -95,7 +119,8 @@ impl VerticalScroll {
 			visual_height,
 			selection,
 			selection_max,
-		);
+		)
+		.min(selection_max.saturating_sub(visual_height));
 		self.top.set(new_top);
 
 		if visual_height == 0 {

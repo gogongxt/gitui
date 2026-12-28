@@ -12,7 +12,10 @@ use crate::{
 		},
 		CommandInfo, Component, EventState,
 	},
-	keys::{key_match, GituiKeyEvent, SharedKeyConfig},
+	keys::{
+		key_match, GituiKeyEvent, KeyScope, Navigation,
+		SharedKeyConfig,
+	},
 	options::SharedOptions,
 	queue::{Action, InternalEvent, NeedsUpdate, Queue, ResetItem},
 	string_utils::tabs_to_spaces,
@@ -1413,6 +1416,31 @@ impl DrawableComponent for DiffComponent {
 }
 
 impl Component for DiffComponent {
+	fn key_scope(&self) -> KeyScope {
+		KeyScope::Diff
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		match action {
+			Navigation::NextHunk => self.diff_hunk_move_up_down(1),
+			Navigation::PreviousHunk => {
+				self.diff_hunk_move_up_down(-1);
+			}
+			_ => {
+				let line = self.selection.get_end();
+				let next = self.vertical_scroll.navigate(
+					action,
+					line,
+					self.lines_count(),
+				);
+				if next != line {
+					self.update_selection(next);
+				}
+			}
+		}
+		Ok(())
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,
@@ -2697,6 +2725,37 @@ mod tests {
 			None,
 			"hunk header has no new_lineno"
 		);
+	}
+
+	#[test]
+	fn alignment_preserves_selected_lines_and_paging_updates_hunks(
+	) -> Result<()> {
+		use asyncgit::sync::diff::Hunk;
+		let mut view =
+			DiffComponent::new(&Environment::test_env(), false);
+		let hunk = Hunk {
+			lines: vec![DiffLine::default(); 12],
+			..Hunk::default()
+		};
+		let diff = FileDiff {
+			hunks: vec![hunk.clone(), hunk],
+			lines: 24,
+			..FileDiff::default()
+		};
+		view.update("a".into(), false, diff, DiffType::WorkDir);
+		view.selection = Selection::Multiple(6, 9);
+		view.vertical_scroll.update(9, 24, 8);
+		view.navigate(Navigation::ViewCenter)?;
+		assert_eq!(view.vertical_scroll.get_top(), 5);
+		assert!(matches!(view.selection, Selection::Multiple(6, 9)));
+		view.navigate(Navigation::HalfPageDown)?;
+		assert_eq!(view.selection.get_end(), 13);
+		assert_eq!(view.selected_hunk, Some(1));
+		view.navigate(Navigation::PreviousHunk)?;
+		assert_eq!(view.selection.get_end(), 0);
+		view.navigate(Navigation::NextHunk)?;
+		assert_eq!(view.selection.get_end(), 12);
+		Ok(())
 	}
 
 	#[test]

@@ -5,7 +5,7 @@ use crate::{
 		CommandInfo, Component, DiffComponent, DrawableComponent,
 		EventState, ItemBatch, ScrollType,
 	},
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	options::SharedOptions,
 	queue::{InternalEvent, NeedsUpdate, Queue, StackablePopupOpen},
 	strings,
@@ -513,6 +513,31 @@ impl DrawableComponent for FileRevlogPopup {
 }
 
 impl Component for FileRevlogPopup {
+	fn key_scope(&self) -> KeyScope {
+		if self.diff.focused() {
+			KeyScope::SingleFileDiff
+		} else {
+			KeyScope::List
+		}
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		if self.diff.focused() {
+			return self.diff.navigate(action);
+		}
+		let height = self.current_height.get().saturating_sub(2) / 2;
+		let count = self.get_revisions_count();
+		if crate::components::navigate_table(
+			action,
+			self.table_state.get_mut(),
+			height,
+			count,
+		) {
+			self.queue.push(InternalEvent::Update(NeedsUpdate::DIFF));
+		}
+		self.fetch_commits_if_needed()
+	}
+
 	fn event(&mut self, event: &Event) -> Result<EventState> {
 		if self.is_visible() {
 			if event_pump(

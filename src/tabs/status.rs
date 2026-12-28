@@ -7,7 +7,7 @@ use crate::{
 		DiffComponent, DrawableComponent, EventState,
 		FileTreeItemKind,
 	},
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	options::SharedOptions,
 	queue::{Action, InternalEvent, NeedsUpdate, Queue, ResetItem},
 	strings, try_or_popup,
@@ -735,6 +735,24 @@ impl Status {
 }
 
 impl Component for Status {
+	fn key_scope(&self) -> KeyScope {
+		match self.focus {
+			Focus::Diff => self.diff.key_scope(),
+			Focus::Stage => self.index.key_scope(),
+			Focus::WorkDir => self.index_wd.key_scope(),
+		}
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		if self.is_focus_on_diff() {
+			return self.diff.navigate(action);
+		}
+		match self.diff_target {
+			DiffTarget::Stage => self.index.navigate(action),
+			DiffTarget::WorkingDir => self.index_wd.navigate(action),
+		}
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,

@@ -8,7 +8,7 @@ use crate::{
 		utils::string_width_align, CommandBlocking, CommandInfo,
 		Component, DrawableComponent, EventState, ScrollType,
 	},
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	queue::{InternalEvent, NeedsUpdate, Queue},
 	strings::{self, symbol},
 	try_or_popup,
@@ -58,9 +58,7 @@ pub struct CommitList {
 	refs: Arc<LogRefs>,
 	current_size: Cell<Option<(u16, u16)>>,
 	scroll_top: Cell<usize>,
-	/// When set, the next draw centers the selection in the viewport
-	/// instead of just scrolling it into view. Used by highlight jumps
-	/// (ctrl+n/p) so the target commit lands mid-screen.
+	/// Automatic jumps only center targets outside the current viewport.
 	center_next_scroll: Cell<bool>,
 	theme: SharedTheme,
 	queue: Queue,
@@ -259,7 +257,7 @@ impl CommitList {
 			self.match_positions.iter().min_by_key(|&&i| {
 				(i.abs_diff(self.selection), i < self.selection)
 			}) {
-			self.selection = closest;
+			self.jump(closest, true);
 		}
 
 		self.fetch_commits();
@@ -270,8 +268,7 @@ impl CommitList {
 		let index = self.commits.get_index_of(&id);
 
 		if let Some(index) = index {
-			self.selection = index;
-			self.center_next_scroll.set(true);
+			self.jump(index, true);
 			self.fetch_commits();
 			Ok(())
 		} else {
@@ -309,7 +306,7 @@ impl CommitList {
 			}
 		}
 	}
-	const fn selection(&self) -> usize {
+	pub const fn selection(&self) -> usize {
 		self.selection
 	}
 
@@ -328,31 +325,33 @@ impl CommitList {
 			.unwrap_or_default()
 	}
 
-	fn move_selection(&mut self, scroll: ScrollType) -> Result<bool> {
+	fn jump(&mut self, target: usize, center: bool) -> bool {
+		if target == self.selection {
+			return false;
+		}
+		self.selection = target;
+		self.center_next_scroll.set(center);
+		true
+	}
+
+	fn jump_match(&mut self, forward: bool) -> bool {
 		let positions = &self.match_positions;
 		if positions.is_empty() {
-			return self.move_selection_normal(scroll);
+			return false;
 		}
-		let i = match scroll {
-			ScrollType::Up => positions
+		let i = if forward {
+			positions.partition_point(|&p| p <= self.selection)
+				% positions.len()
+		} else {
+			positions
 				.partition_point(|&p| p < self.selection)
 				.checked_sub(1)
-				.unwrap_or(positions.len() - 1),
-			ScrollType::Down => {
-				positions.partition_point(|&p| p <= self.selection)
-					% positions.len()
-			}
-			_ => return self.move_selection_normal(scroll),
+				.unwrap_or(positions.len() - 1)
 		};
-		let changed = self.selection != positions[i];
-		self.selection = positions[i];
-		self.center_next_scroll.set(changed);
-		Ok(changed)
+		self.jump(positions[i], true)
 	}
-	fn move_selection_normal(
-		&mut self,
-		scroll: ScrollType,
-	) -> Result<bool> {
+
+	fn move_selection(&mut self, scroll: ScrollType) -> Result<bool> {
 		self.update_scroll_speed();
 
 		#[allow(clippy::cast_possible_truncation)]
@@ -382,8 +381,10 @@ impl CommitList {
 
 		let new_selection =
 			cmp::min(new_selection, self.selection_max());
+		if matches!(scroll, ScrollType::Home | ScrollType::End) {
+			return Ok(self.jump(new_selection, false));
+		}
 		let needs_update = new_selection != self.selection;
-
 		self.selection = new_selection;
 
 		Ok(needs_update)
@@ -675,7 +676,7 @@ impl CommitList {
 		(margin * WINDOW_MARGINS, self.subject_width.max(budget))
 	}
 
-	fn fetch_commits(&mut self) {
+	pub fn fetch_commits(&mut self) {
 		let count = self.commits.len();
 		if count == 0 {
 			return;
@@ -789,34 +790,54 @@ impl DrawableComponent for CommitList {
 }
 
 impl Component for CommitList {
+	fn key_scope(&self) -> KeyScope {
+		KeyScope::List
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		let height = usize::from(
+			self.current_size.get().unwrap_or_default().1,
+		);
+		let (selected, top) = action.scroll(
+			self.selection,
+			self.scroll_top.get(),
+			height,
+			self.commits.len(),
+		);
+		self.selection = selected;
+		self.scroll_top.set(top);
+		self.center_next_scroll.set(false);
+		Ok(())
+	}
+
 	fn event(&mut self, ev: &Event) -> Result<EventState> {
 		if let Event::Key(k) = ev {
 			let (prev, next) = self.key_config.keys.log_match_keys();
 			let selection_changed =
 				if key_match(k, self.key_config.keys.move_up) {
-					self.move_selection_normal(ScrollType::Up)?
+					self.move_selection(ScrollType::Up)?
 				} else if key_match(k, self.key_config.keys.move_down)
 				{
-					self.move_selection_normal(ScrollType::Down)?
-				} else if key_match(k, prev) {
-					self.move_selection(ScrollType::Up)?
-				} else if key_match(k, next) {
 					self.move_selection(ScrollType::Down)?
+				} else if key_match(k, prev) {
+					self.jump_match(false)
+				} else if key_match(k, next) {
+					self.jump_match(true)
 				} else if key_match(k, self.key_config.keys.shift_up)
 					|| key_match(k, self.key_config.keys.home)
 				{
-					self.move_selection_normal(ScrollType::Home)?
+					self.move_selection(ScrollType::Home)?
 				} else if key_match(
 					k,
 					self.key_config.keys.shift_down,
 				) || key_match(k, self.key_config.keys.end)
 				{
-					self.move_selection_normal(ScrollType::End)?
+					self.move_selection(ScrollType::End)?
 				} else if key_match(k, self.key_config.keys.page_up) {
-					self.move_selection_normal(ScrollType::PageUp)?
+					self.move_selection(ScrollType::PageUp)?
 				} else if key_match(k, self.key_config.keys.page_down)
 				{
-					self.move_selection_normal(ScrollType::PageDown)?
+					self.move_selection(ScrollType::PageDown)?
 				} else if key_match(
 					k,
 					self.key_config.keys.log_mark_commit,
@@ -1263,14 +1284,13 @@ mod tests {
 		));
 		list.index_matches(0);
 		assert_eq!(list.highlighted_selection_info(), (1, 2));
-		let (prev, next) = list.key_config.keys.log_match_keys();
-		list.event(&Event::Key((&next).into()))?;
+		assert!(list.jump_match(true));
 		assert_eq!(list.selection, 7);
-		list.move_selection(ScrollType::Down)?;
+		assert!(list.jump_match(true));
 		assert_eq!(list.selection, 2);
-		list.move_selection_normal(ScrollType::Home)?;
+		list.move_selection(ScrollType::Home)?;
 		assert_eq!(list.highlighted_selection_info(), (0, 2));
-		list.event(&Event::Key((&prev).into()))?;
+		assert!(list.jump_match(false));
 		assert_eq!(list.selection, 7);
 		Ok(())
 	}

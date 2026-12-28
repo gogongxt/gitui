@@ -7,7 +7,10 @@ use crate::{
 		DrawableComponent, FuzzyFinderTarget,
 	},
 	input::{Input, InputEvent, InputState},
-	keys::{key_match, KeyConfig, SharedKeyConfig},
+	keys::{
+		key_match, KeyConfig, KeyScope, KeySequence, ResolvedKey,
+		SharedKeyConfig,
+	},
 	options::{Options, SharedOptions},
 	popup_stack::PopupStack,
 	popups::{
@@ -43,7 +46,7 @@ use asyncgit::{
 	AsyncGitNotification, PushType,
 };
 use crossbeam_channel::Sender;
-use crossterm::event::{Event, KeyEvent};
+use crossterm::event::Event;
 use ratatui::{
 	layout::{
 		Alignment, Constraint, Direction, Layout, Margin, Rect,
@@ -56,6 +59,7 @@ use std::{
 	cell::{Cell, RefCell},
 	path::{Path, PathBuf},
 	rc::Rc,
+	time::Instant,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -111,6 +115,7 @@ pub struct App {
 	queue: Queue,
 	theme: SharedTheme,
 	key_config: SharedKeyConfig,
+	key_sequence: KeySequence,
 	input: Input,
 	popup_stack: PopupStack,
 	options: SharedOptions,
@@ -244,6 +249,7 @@ impl App {
 			theme: env.theme,
 			options: env.options,
 			key_config: env.key_config,
+			key_sequence: KeySequence::default(),
 			requires_redraw: Cell::new(false),
 			file_to_open: None,
 			repo: env.repo,
@@ -274,7 +280,10 @@ impl App {
 			)
 			.split(fsize);
 
-		self.cmdbar.borrow().draw(f, chunks_main[2]);
+		let hint = self.key_sequence.hint();
+		if hint.is_none() {
+			self.cmdbar.borrow().draw(f, chunks_main[2]);
+		}
 
 		self.draw_top_bar(f, chunks_main[0]);
 
@@ -301,14 +310,82 @@ impl App {
 		}
 
 		self.draw_popups(f)?;
+		if let Some(hint) = hint {
+			// Overlay long hints so a prefix never changes the page size.
+			let lines =
+				strings::hint_lines(hint, usize::from(fsize.width));
+			let height = u16::try_from(lines.len())
+				.unwrap_or(u16::MAX)
+				.min(fsize.height);
+			let area = Rect::new(
+				fsize.x,
+				fsize.bottom().saturating_sub(height),
+				fsize.width,
+				height,
+			);
+			f.render_widget(ratatui::widgets::Clear, area);
+			f.render_widget(
+				Paragraph::new(lines)
+					.style(self.theme.commandbar(true)),
+				area,
+			);
+		}
 
 		Ok(())
+	}
+
+	pub fn tick_key_sequence(&mut self, now: Instant) -> bool {
+		self.key_sequence.tick(&self.key_config.keys, now)
+	}
+
+	// The first visible component in input order owns any sequence.
+	// A text editor can be stacked on top of a navigable popup.
+	fn key_scope(&self) -> KeyScope {
+		self.components()
+			.into_iter()
+			.find(|c| c.is_visible())
+			.map_or(KeyScope::Blocked, Component::key_scope)
+	}
+
+	fn resolve_input(
+		&mut self,
+		ev: InputEvent,
+	) -> Result<Option<InputEvent>> {
+		let InputEvent::Input(Event::Key(key)) = ev else {
+			self.key_sequence.cancel();
+			return Ok(Some(ev));
+		};
+		let scope = self.key_scope();
+		match self.key_sequence.resolve(
+			key,
+			scope,
+			&self.key_config.keys,
+			Instant::now(),
+		) {
+			None => Ok(None),
+			Some(ResolvedKey::Key(k)) => {
+				Ok(Some(InputEvent::Input(Event::Key(k))))
+			}
+			Some(ResolvedKey::Navigate(action)) => {
+				if let Some(view) = self
+					.components_mut()
+					.into_iter()
+					.find(|c| c.is_visible())
+				{
+					view.navigate(action)?;
+				}
+				self.process_queue(NeedsUpdate::COMMANDS)?;
+				Ok(None)
+			}
+		}
 	}
 
 	///
 	pub fn event(&mut self, ev: InputEvent) -> Result<()> {
 		log::trace!("event: {ev:?}");
-
+		let Some(ev) = self.resolve_input(ev)? else {
+			return Ok(());
+		};
 		if let InputEvent::Input(ev) = ev {
 			if self.check_hard_exit(&ev) || self.check_quit(&ev) {
 				return Ok(());
@@ -333,26 +410,10 @@ impl App {
 				) {
 					self.toggle_tabs(true)?;
 					NeedsUpdate::COMMANDS
-				} else if key_match(
-					k,
-					self.key_config.keys.tab_status,
-				) || key_match(
-					k,
-					self.key_config.keys.tab_log,
-				) || key_match(
-					k,
-					self.key_config.keys.tab_files,
-				) || key_match(
-					k,
-					self.key_config.keys.tab_stashing,
-				) || key_match(
-					k,
-					self.key_config.keys.tab_stashes,
-				) || key_match(
-					k,
-					self.key_config.keys.tab_reflog,
-				) {
-					self.switch_tab(k)?;
+				} else if let Some(tab) =
+					self.key_config.keys.direct_tab(k)
+				{
+					self.switch_to_tab(&tab)?;
 					NeedsUpdate::COMMANDS
 				} else if key_match(
 					k,
@@ -637,24 +698,6 @@ impl App {
 		self.set_tab(new_tab)
 	}
 
-	fn switch_tab(&mut self, k: &KeyEvent) -> Result<()> {
-		if key_match(k, self.key_config.keys.tab_status) {
-			self.switch_to_tab(&AppTabs::Status)?;
-		} else if key_match(k, self.key_config.keys.tab_log) {
-			self.switch_to_tab(&AppTabs::Log)?;
-		} else if key_match(k, self.key_config.keys.tab_files) {
-			self.switch_to_tab(&AppTabs::Files)?;
-		} else if key_match(k, self.key_config.keys.tab_stashing) {
-			self.switch_to_tab(&AppTabs::Stashing)?;
-		} else if key_match(k, self.key_config.keys.tab_stashes) {
-			self.switch_to_tab(&AppTabs::Stashlist)?;
-		} else if key_match(k, self.key_config.keys.tab_reflog) {
-			self.switch_to_tab(&AppTabs::Reflog)?;
-		}
-
-		Ok(())
-	}
-
 	fn set_tab(&mut self, tab: usize) -> Result<()> {
 		let tabs = self.get_tabs();
 		for (i, t) in tabs.into_iter().enumerate() {
@@ -684,6 +727,9 @@ impl App {
 	}
 
 	pub(crate) fn update_commands(&mut self) {
+		if self.key_sequence.is_pending() {
+			self.key_sequence.retain_scope(self.key_scope());
+		}
 		if self.help_popup.is_visible() {
 			self.help_popup.set_cmds(self.commands(true));
 		}
@@ -1141,6 +1187,22 @@ impl App {
 		let mut res = Vec::new();
 
 		command_pump(&mut res, force_all, &self.components());
+		if force_all {
+			let mut add = |hint: &str, action| {
+				let text = strings::commands::navigation_sequence(
+					hint, action,
+				);
+				res.push(CommandInfo::new(text, true, true).hidden());
+			};
+			for (key, action) in self.key_config.keys.motions() {
+				if key.code != crossterm::event::KeyCode::Null {
+					add(&self.key_config.get_hint(key), action);
+				}
+			}
+			for (seq, action) in &self.key_config.keys.sequences {
+				add(seq, *action);
+			}
+		}
 
 		res.push(CommandInfo::new(
 			strings::commands::find_file(&self.key_config),

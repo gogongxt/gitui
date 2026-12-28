@@ -17,7 +17,7 @@ use crate::{
 		visibility_blocking, CommandBlocking, CommandInfo, Component,
 		DrawableComponent, EventState, ScrollType, VerticalScroll,
 	},
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	queue::{Action, InternalEvent, Queue},
 	strings,
 	ui::{self, style::SharedTheme, Size},
@@ -78,6 +78,23 @@ impl DrawableComponent for RemoteListPopup {
 }
 
 impl Component for RemoteListPopup {
+	fn key_scope(&self) -> KeyScope {
+		KeyScope::List
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		let current = usize::from(self.selection);
+		let next = self.scroll.navigate(
+			action,
+			current,
+			self.remote_names.len(),
+		);
+		if current != next {
+			self.set_selection(next.try_into()?)?;
+		}
+		Ok(())
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,

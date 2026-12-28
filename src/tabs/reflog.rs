@@ -5,7 +5,7 @@ use crate::{
 		CommitDetailsComponent, Component, DrawableComponent,
 		EventState, ScrollType,
 	},
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	options::SharedOptions,
 	popups::InspectCommitOpen,
 	queue::{InternalEvent, Queue, StackablePopupOpen},
@@ -381,6 +381,34 @@ impl DrawableComponent for Reflog {
 }
 
 impl Component for Reflog {
+	fn key_scope(&self) -> KeyScope {
+		if self.commit_details.focused() {
+			self.commit_details.key_scope()
+		} else {
+			KeyScope::List
+		}
+	}
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		if self.commit_details.focused() {
+			return self.commit_details.navigate(action);
+		}
+		let height = usize::from(
+			self.current_size.get().unwrap_or_default().1,
+		);
+		let (selected, top) = action.scroll(
+			self.selected,
+			self.scroll_top.get(),
+			height,
+			self.entries.len(),
+		);
+		self.scroll_top.set(top);
+		if selected != self.selected {
+			self.selected = selected;
+			self.update_details()?;
+		}
+		Ok(())
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,
@@ -433,13 +461,10 @@ impl Component for Reflog {
 			}
 
 			if let Event::Key(k) = ev {
-				// Allow tab switching keys to pass through to app
-				if key_match(k, self.key_config.keys.tab_status)
-					|| key_match(k, self.key_config.keys.tab_log)
-					|| key_match(k, self.key_config.keys.tab_files)
-					|| key_match(k, self.key_config.keys.tab_stashing)
-					|| key_match(k, self.key_config.keys.tab_stashes)
-					|| key_match(k, self.key_config.keys.tab_reflog)
+				let keys = &self.key_config.keys;
+				if key_match(k, keys.tab_toggle)
+					|| key_match(k, keys.tab_toggle_reverse)
+					|| keys.direct_tab(k).is_some()
 				{
 					return Ok(EventState::NotConsumed);
 				}

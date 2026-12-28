@@ -6,7 +6,7 @@ use crate::components::{
 use crate::{
 	accessors,
 	app::Environment,
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	options::SharedOptions,
 	popups::InspectCommitOpen,
 	queue::{InternalEvent, Queue, StackablePopupOpen},
@@ -71,6 +71,22 @@ impl DrawableComponent for CompareCommitsPopup {
 }
 
 impl Component for CompareCommitsPopup {
+	fn key_scope(&self) -> KeyScope {
+		if self.diff.focused() {
+			self.diff.key_scope()
+		} else {
+			self.details.key_scope()
+		}
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		if self.diff.focused() {
+			self.diff.navigate(action)
+		} else {
+			self.details.navigate(action)
+		}
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,

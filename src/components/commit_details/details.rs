@@ -7,7 +7,7 @@ use crate::{
 		CommandBlocking, CommandInfo, Component, DrawableComponent,
 		EventState, ScrollType,
 	},
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	queue::{InternalEvent, Queue},
 	strings::{self, order},
 	ui::style::SharedTheme,
@@ -460,6 +460,18 @@ impl DrawableComponent for DetailsComponent {
 }
 
 impl Component for DetailsComponent {
+	fn key_scope(&self) -> KeyScope {
+		KeyScope::Document
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		match self.focus {
+			DetailsFocus::Message => self.scroll.page(action),
+			DetailsFocus::Info => self.info_scroll.page(action),
+		}
+		Ok(())
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,

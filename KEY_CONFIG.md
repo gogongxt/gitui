@@ -26,13 +26,56 @@ The location of the file depends on your OS:
 * `$HOME/.config/gitui/key_bindings.ron` (linux)
 * `%APPDATA%/gitui/key_bindings.ron` (Windows)
 
-See all possible keys to overwrite in gitui: [here](https://github.com/gitui-org/gitui/blob/master/src/keys/key_list.rs#L83)
+See [the binding list](src/keys/key_list.rs) for the single-key actions and their defaults.
 
 Possible values for:
 * `code` are defined by the type `KeyCode` in crossterm: [here](https://docs.rs/crossterm/latest/crossterm/event/enum.KeyCode.html)
 * `modifiers` are defined by the type `KeyModifiers` in crossterm: [here](https://docs.rs/crossterm/latest/crossterm/event/struct.KeyModifiers.html)
 
 Here is a [vim style key config](vim_style_key_config.ron) with `h`, `j`, `k`, `l` to navigate. Use it to copy the content into `key_bindings.ron` to get vim style key bindings.
+
+## Key sequences
+
+In both layouts, type `gg` quickly to jump to the top without changing the command bar. Pause for about 200 ms after a prefix such as `g`, `z`, `[` or `]` to see completions for the focused pane. The action runs as soon as you finish the sequence.
+
+Press `Esc` or your `exit_popup` key to cancel. A sequence times out one second after the last key, not one second after the hint appears. A mistyped printable suffix won't run a separate command. Text fields receive the characters as typed.
+
+| Where | Keys | Action | RON sequence targets |
+| --- | --- | --- | --- |
+| Lists and documents | `gg` / `G` | Go to the top / bottom (`Home` / `End` still work) | `Home` / `End` |
+| Panes with a selected row | `zz` / `zt` / `zb` | Keep the selection and place it at the center / top / bottom, as far as the edges allow | `ViewCenter` / `ViewTop` / `ViewBottom` |
+| Log | `gh` | Select HEAD, like `Alt+h`, without checking anything out | `LogJumpHead` |
+| Diff | `]c` / `[c` | Next / previous hunk | `NextHunk` / `PreviousHunk` |
+
+In Diff, `]` moves down and `[` moves up, without wrapping.
+
+### Single-key motions
+
+| Keys | Action | RON fields |
+| --- | --- | --- |
+| `Ctrl+d` / `Ctrl+u` | Down / up half a pane | `half_page_down` / `half_page_up` |
+| `Ctrl+f` / `Ctrl+b` | Down / up one pane | `full_page_down` / `full_page_up` |
+
+`PageUp` and `PageDown` remain available. `1`–`6` switch tabs immediately.
+
+### Custom sequences
+
+The `sequences` list in `key_bindings.ron` **replaces** the default sequences, not the single-key motions. This minimal example keeps only the top, bottom and HEAD aliases and adds `gpg` to toggle the graph in Log:
+
+```ron
+(
+    sequences: Some([
+        ("gg", Home),
+        ("G", End),
+        ("gh", LogJumpHead),
+        ("gpg", LogToggleGraph),
+    ]),
+)
+```
+
+Additional sequence targets: `HalfPageUp`, `HalfPageDown`, `PageUp`, `PageDown` and `LogToggleGraph`. Sequences are case-sensitive strings of printable characters. Single-key bindings take priority over sequences starting with that key. If one sequence is identical to or a prefix of another, the first valid entry wins. GitUI skips aliases whose remapped target key could run another command.
+
+Older Vim configurations that bind `home` to `g` and `end` to `G` get the new defaults in memory without changing the file. Add `sequences: Some([])` to keep single-press `g` and disable sequences. To define your own `g` sequences, remove those two old bindings first. Old `page_up` / `page_down` pairs of `Ctrl+u` / `Ctrl+d` or `Ctrl+b` / `Ctrl+f` are recognized as half- or full-page motions unless the corresponding new fields are explicitly set.
 
 # Key Symbols
 

@@ -4,7 +4,7 @@ use crate::components::{
 };
 use crate::{
 	app::Environment,
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	strings, ui,
 };
 use anyhow::Result;
@@ -18,28 +18,24 @@ use ratatui::{
 	widgets::{Block, BorderType, Borders, Clear, Paragraph},
 	Frame,
 };
-use std::{borrow::Cow, cmp};
+use std::{borrow::Cow, cell::Cell};
 use ui::style::SharedTheme;
 
 ///
 pub struct HelpPopup {
 	cmds: Vec<CommandInfo>,
 	visible: bool,
-	selection: u16,
+	selection: usize,
+	height: Cell<usize>,
+	alignment: Option<Navigation>,
 	theme: SharedTheme,
 	key_config: SharedKeyConfig,
 }
 
 impl DrawableComponent for HelpPopup {
-	fn draw(&self, f: &mut Frame, _rect: Rect) -> Result<()> {
+	fn draw(&self, f: &mut Frame, rect: Rect) -> Result<()> {
 		if self.visible {
-			const SIZE: (u16, u16) = (65, 24);
-			let scroll_threshold = SIZE.1 / 3;
-			let scroll =
-				self.selection.saturating_sub(scroll_threshold);
-
-			let area =
-				ui::centered_rect_absolute(SIZE.0, SIZE.1, f.area());
+			let area = ui::centered_rect_absolute(65, 24, rect);
 
 			f.render_widget(Clear, area);
 			f.render_widget(
@@ -60,9 +56,30 @@ impl DrawableComponent for HelpPopup {
 				)
 				.split(area);
 
+			let (lines, selected_line) = self.get_text();
+			let height = usize::from(chunks[0].height);
+			self.height.set(height);
+			// Reserve one row for the command description.
+			let top = self
+				.alignment
+				.and_then(|action| {
+					action.position(
+						selected_line,
+						height.saturating_sub(1),
+						lines.len().saturating_sub(1),
+					)
+				})
+				.unwrap_or_else(|| {
+					selected_line
+						.saturating_sub(height / 3)
+						.min(lines.len().saturating_sub(height))
+				});
 			f.render_widget(
-				Paragraph::new(self.get_text())
-					.scroll((scroll, 0))
+				Paragraph::new(lines)
+					.scroll((
+						u16::try_from(top).unwrap_or(u16::MAX),
+						0,
+					))
 					.alignment(Alignment::Left),
 				chunks[0],
 			);
@@ -72,7 +89,7 @@ impl DrawableComponent for HelpPopup {
 				area,
 				&self.theme,
 				self.cmds.len(),
-				self.selection as usize,
+				self.selection,
 				ui::Orientation::Vertical,
 			);
 
@@ -94,6 +111,18 @@ impl DrawableComponent for HelpPopup {
 }
 
 impl Component for HelpPopup {
+	fn key_scope(&self) -> KeyScope {
+		KeyScope::List
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		self.alignment = Some(action);
+		self.selection = action
+			.page_offset(self.selection, self.height.get())
+			.min(self.cmds.len().saturating_sub(1));
+		Ok(())
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,
@@ -135,8 +164,19 @@ impl Component for HelpPopup {
 	fn event(&mut self, ev: &Event) -> Result<EventState> {
 		if self.visible {
 			if let Event::Key(e) = ev {
+				self.alignment = None;
 				if key_match(e, self.key_config.keys.exit_popup) {
 					self.hide();
+				} else if key_match(e, self.key_config.keys.page_down)
+				{
+					self.navigate(Navigation::PageDown)?;
+				} else if key_match(e, self.key_config.keys.page_up) {
+					self.navigate(Navigation::PageUp)?;
+				} else if key_match(e, self.key_config.keys.home) {
+					self.selection = 0;
+				} else if key_match(e, self.key_config.keys.end) {
+					self.selection =
+						self.cmds.len().saturating_sub(1);
 				} else if key_match(e, self.key_config.keys.move_down)
 					|| key_match(e, self.key_config.keys.popup_down)
 				{
@@ -182,6 +222,8 @@ impl HelpPopup {
 			cmds: vec![],
 			visible: false,
 			selection: 0,
+			height: Cell::new(0),
+			alignment: None,
 			theme: env.theme.clone(),
 			key_config: env.key_config.clone(),
 		}
@@ -195,29 +237,24 @@ impl HelpPopup {
 		self.cmds.sort_by_key(|e| e.text.clone());
 		self.cmds.dedup_by_key(|e| e.text.clone());
 		self.cmds.sort_by_key(|e| hash(&e.text.group));
+		self.selection =
+			self.selection.min(self.cmds.len().saturating_sub(1));
 	}
 
 	fn move_selection(&mut self, inc: bool) {
-		let mut new_selection = self.selection;
-
-		new_selection = if inc {
-			new_selection.saturating_add(1)
+		self.selection = if inc {
+			(self.selection + 1)
+				.min(self.cmds.len().saturating_sub(1))
 		} else {
-			new_selection.saturating_sub(1)
+			self.selection.saturating_sub(1)
 		};
-		new_selection = cmp::max(new_selection, 0);
-
-		if let Ok(max) =
-			u16::try_from(self.cmds.len().saturating_sub(1))
-		{
-			self.selection = cmp::min(new_selection, max);
-		}
 	}
 
-	fn get_text(&self) -> Vec<Line<'_>> {
+	// Group headings occupy rows but are not selectable commands.
+	fn get_text(&self) -> (Vec<Line<'_>>, usize) {
 		let mut txt: Vec<Line> = Vec::new();
-
-		let mut processed = 0_u16;
+		let mut selected_line = 0;
+		let mut processed = 0;
 
 		for (key, group) in
 			&self.cmds.iter().chunk_by(|e| e.text.group)
@@ -242,6 +279,7 @@ impl HelpPopup {
 				)));
 
 				if is_selected {
+					selected_line = txt.len() - 1;
 					txt.push(Line::from(Span::styled(
 						Cow::from(format!(
 							"  {}\n",
@@ -253,6 +291,53 @@ impl HelpPopup {
 			}
 		}
 
-		txt
+		(txt, selected_line)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::components::CommandText;
+	use ratatui::{backend::TestBackend, Terminal};
+
+	#[test]
+	fn short_help_keeps_both_endpoints_visible() -> Result<()> {
+		let env = Environment::test_env();
+		let mut help = HelpPopup::new(&env);
+		help.set_cmds(
+			(0..20)
+				.map(|i| {
+					let group = if i < 10 { "a" } else { "b" };
+					let text = CommandText::new(
+						format!("Command {i:02}"),
+						"Details",
+						group,
+					);
+					CommandInfo::new(text, true, true)
+				})
+				.collect(),
+		);
+		help.show()?;
+		let mut terminal = Terminal::new(TestBackend::new(68, 14))?;
+		for (binding, index) in [
+			(env.key_config.keys.end, help.cmds.len() - 1),
+			(env.key_config.keys.home, 0),
+		] {
+			help.event(&Event::Key((&binding).into()))?;
+			terminal.draw(|f| {
+				help.draw(f, Rect::new(0, 0, 68, 13))
+					.expect("draw help");
+			})?;
+			let screen = terminal.backend().to_string();
+			let expected = format!(">{}", help.cmds[index].text.name);
+			assert!(screen.contains(&expected));
+			assert!(screen.contains("Details"));
+			assert_eq!(
+				terminal.backend().buffer()[(1, 13)].symbol(),
+				" "
+			);
+		}
+		Ok(())
 	}
 }

@@ -5,7 +5,7 @@ use crate::{
 		CommitDetailsComponent, CommitList, Component,
 		DrawableComponent, EventState,
 	},
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	options::SharedOptions,
 	popups::{FileTreeOpen, InspectCommitOpen},
 	queue::{Action, InternalEvent, Queue, StackablePopupOpen},
@@ -463,6 +463,19 @@ impl DrawableComponent for Revlog {
 }
 
 impl Component for Revlog {
+	fn key_scope(&self) -> KeyScope {
+		KeyScope::Log
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		let old = self.list.selection();
+		self.list.navigate(action)?;
+		if old != self.list.selection() {
+			self.update_view()?;
+		}
+		Ok(())
+	}
+
 	//TODO: cleanup
 	#[allow(clippy::too_many_lines)]
 	fn event(&mut self, ev: &Event) -> Result<EventState> {

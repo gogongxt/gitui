@@ -5,7 +5,7 @@ use crate::components::{
 use crate::{
 	app::Environment,
 	components::ScrollType,
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	queue::{
 		Action, InternalEvent, NeedsUpdate, Queue, StackablePopupOpen,
 	},
@@ -115,6 +115,23 @@ impl DrawableComponent for BranchListPopup {
 }
 
 impl Component for BranchListPopup {
+	fn key_scope(&self) -> KeyScope {
+		KeyScope::List
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		let current = usize::from(self.selection);
+		let next = self.scroll.navigate(
+			action,
+			current,
+			self.branches.len(),
+		);
+		if current != next {
+			self.set_selection(next.try_into()?)?;
+		}
+		Ok(())
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,

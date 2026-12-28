@@ -9,7 +9,7 @@ use super::{
 use crate::{
 	accessors,
 	app::Environment,
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	strings,
 };
 use anyhow::Result;
@@ -206,6 +206,24 @@ impl DrawableComponent for CommitDetailsComponent {
 }
 
 impl Component for CommitDetailsComponent {
+	fn key_scope(&self) -> KeyScope {
+		match self.focus {
+			Focus::Files => self.file_tree.key_scope(),
+			Focus::Message | Focus::Info => {
+				self.single_details.key_scope()
+			}
+			Focus::None => KeyScope::Blocked,
+		}
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		if self.focus == Focus::Files {
+			self.file_tree.navigate(action)
+		} else {
+			self.single_details.navigate(action)
+		}
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,

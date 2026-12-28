@@ -5,7 +5,7 @@ use crate::{
 		CommitDetailsComponent, CommitList, Component,
 		DrawableComponent, EventState,
 	},
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	options::SharedOptions,
 	popups::InspectCommitOpen,
 	queue::{Action, InternalEvent, Queue, StackablePopupOpen},
@@ -53,13 +53,19 @@ impl StashList {
 			let stashes = sync::get_stashes(&self.repo.borrow())?;
 			self.list.set_commits(stashes.into_iter().collect());
 
-			if self.commit_details.is_visible() {
-				let commit = self.selected_commit();
-				self.commit_details.set_commits(
-					commit.map(CommitFilesParams::from),
-					None,
-				)?;
-			}
+			self.update_view()?;
+		}
+		Ok(())
+	}
+
+	fn update_view(&mut self) -> Result<()> {
+		self.list.fetch_commits();
+		if self.commit_details.is_visible() {
+			let commit = self.selected_commit();
+			self.commit_details.set_commits(
+				commit.map(CommitFilesParams::from),
+				None,
+			)?;
 		}
 
 		Ok(())
@@ -207,6 +213,18 @@ impl DrawableComponent for StashList {
 }
 
 impl Component for StashList {
+	fn key_scope(&self) -> KeyScope {
+		self.list.key_scope()
+	}
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		let old = self.list.selection();
+		self.list.navigate(action)?;
+		if old != self.list.selection() {
+			self.update_view()?;
+		}
+		Ok(())
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,
@@ -260,7 +278,7 @@ impl Component for StashList {
 	) -> Result<EventState> {
 		if self.is_visible() {
 			if self.list.event(ev)?.is_consumed() {
-				self.update()?;
+				self.update_view()?;
 				return Ok(EventState::Consumed);
 			}
 

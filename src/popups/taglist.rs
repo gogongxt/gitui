@@ -5,7 +5,7 @@ use crate::components::{
 use crate::{
 	app::Environment,
 	components::ScrollType,
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	queue::{Action, InternalEvent, Queue},
 	strings,
 	ui::{self, Size},
@@ -134,6 +134,20 @@ impl DrawableComponent for TagListPopup {
 }
 
 impl Component for TagListPopup {
+	fn key_scope(&self) -> KeyScope {
+		KeyScope::List
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		crate::components::navigate_table(
+			action,
+			self.table_state.get_mut(),
+			self.current_height.get(),
+			self.tags.as_ref().map_or(0, Vec::len),
+		);
+		Ok(())
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,

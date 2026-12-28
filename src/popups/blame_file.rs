@@ -5,7 +5,7 @@ use crate::{
 		CommandBlocking, CommandInfo, Component, DrawableComponent,
 		EventState, ScrollType,
 	},
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	popups::{FileRevOpen, InspectCommitOpen},
 	queue::{InternalEvent, Queue, StackablePopupOpen},
 	string_utils::tabs_to_spaces,
@@ -188,6 +188,21 @@ impl DrawableComponent for BlameFilePopup {
 }
 
 impl Component for BlameFilePopup {
+	fn key_scope(&self) -> KeyScope {
+		KeyScope::List
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		let count = self.line_count();
+		crate::components::navigate_table(
+			action,
+			self.table_state.get_mut(),
+			self.current_height.get().saturating_sub(2),
+			count,
+		);
+		Ok(())
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,
@@ -704,10 +719,14 @@ impl BlameFilePopup {
 	}
 
 	fn get_max_line_number(&self) -> usize {
+		self.line_count().saturating_sub(1)
+	}
+
+	fn line_count(&self) -> usize {
 		self.blame
 			.as_ref()
 			.and_then(|blame| blame.result())
-			.map_or(0, |file_blame| file_blame.lines().len() - 1)
+			.map_or(0, |file_blame| file_blame.lines().len())
 	}
 
 	fn get_line_number_width(&self) -> usize {

@@ -4,7 +4,7 @@ use crate::{
 		visibility_blocking, CommandBlocking, CommandInfo, Component,
 		DrawableComponent, EventState, ScrollType, VerticalScroll,
 	},
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	queue::{InternalEvent, NeedsUpdate, Queue},
 	strings, try_or_popup,
 	ui::{self, Size},
@@ -98,6 +98,23 @@ impl DrawableComponent for SubmodulesListPopup {
 }
 
 impl Component for SubmodulesListPopup {
+	fn key_scope(&self) -> KeyScope {
+		KeyScope::List
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		let current = usize::from(self.selection);
+		let next = self.scroll.navigate(
+			action,
+			current,
+			self.submodules.len(),
+		);
+		if current != next {
+			self.set_selection(next.try_into()?)?;
+		}
+		Ok(())
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,

@@ -101,6 +101,9 @@ impl Gitui {
 
 			{
 				if matches!(event, QueueEvent::SpinnerUpdate) {
+					if self.app.tick_key_sequence(Instant::now()) {
+						self.draw(terminal)?;
+					}
 					spinner.update();
 					spinner.draw(terminal)?;
 					continue;
@@ -227,27 +230,70 @@ mod tests {
 		}
 	}
 
+	fn test_app(repo_path: RepoPath, keys: &KeyConfig) -> Gitui {
+		let cliargs = CliArgs {
+			theme: PathBuf::from("theme.ron"),
+			select_file: None,
+			repo_path,
+			notify_watcher: false,
+			key_bindings_path: None,
+			key_symbols_path: None,
+		};
+		Gitui::new(cliargs, Theme::default(), keys, Updater::Ticker)
+			.expect("start GitUI")
+	}
+
+	#[test]
+	fn key_sequences_follow_popup_focus() -> anyhow::Result<()> {
+		let (dir, _repo) = git2_testing::repo_init();
+		let mut gitui = test_app(
+			dir.path().to_owned().into(),
+			&KeyConfig::default(),
+		);
+		let mut terminal = Terminal::new(TestBackend::new(90, 28))?;
+		let mut type_keys = |gitui: &mut Gitui,
+		                     keys: &str|
+		 -> anyhow::Result<String> {
+			for c in keys.chars() {
+				let modifiers = if c.is_ascii_uppercase() {
+					KeyModifiers::SHIFT
+				} else {
+					KeyModifiers::NONE
+				};
+				gitui.input_event(KeyCode::Char(c), modifiers);
+			}
+			gitui.draw(&mut terminal)?;
+			Ok(terminal.backend().to_string())
+		};
+
+		assert!(type_keys(&mut gitui, "6")?.contains("┌Reflog "));
+		assert!(type_keys(&mut gitui, "gt")?.contains("┌Reflog "));
+		assert!(type_keys(&mut gitui, "1")?.contains("┌Unstaged"));
+		let branches = type_keys(&mut gitui, "b")?;
+		assert!(branches.contains("┏Branches"));
+		assert_eq!(type_keys(&mut gitui, "g")?, branches);
+		let later = std::time::Instant::now()
+			+ std::time::Duration::from_millis(500);
+		assert!(gitui.app.tick_key_sequence(later));
+		let hint = type_keys(&mut gitui, "")?;
+		assert!(hint.contains("[gg] Top"));
+		assert!(!hint.contains("[gh]"));
+		assert!(!hint.contains("[gt]"));
+		assert_eq!(type_keys(&mut gitui, "t")?, branches);
+		type_keys(&mut gitui, "c")?;
+		let input = "ggGghgtgTzzztzb]m[c''nNza";
+		assert!(type_keys(&mut gitui, input)?.contains(input));
+		Ok(())
+	}
+
 	#[test]
 	fn gitui_starts() {
 		apply_common_filters!();
 
 		let (temp_dir, _repo) = repo_init_suffix(Some("-insta"));
-		let path: RepoPath = temp_dir.path().to_str().unwrap().into();
-		let cliargs = CliArgs {
-			theme: PathBuf::from("theme.ron"),
-			select_file: None,
-			repo_path: path,
-			notify_watcher: false,
-			key_bindings_path: None,
-			key_symbols_path: None,
-		};
-
-		let theme = Theme::init(&PathBuf::new());
 		let key_config = KeyConfig::default();
-
 		let mut gitui =
-			Gitui::new(cliargs, theme, &key_config, Updater::Ticker)
-				.unwrap();
+			test_app(temp_dir.path().to_owned().into(), &key_config);
 
 		let mut terminal =
 			Terminal::new(TestBackend::new(90, 12)).unwrap();

@@ -64,7 +64,10 @@ pub use utils::{
 	time_to_string,
 };
 
-use crate::ui::style::Theme;
+use crate::{
+	keys::{KeyScope, Navigation},
+	ui::style::Theme,
+};
 use anyhow::Result;
 use crossterm::event::Event;
 use ratatui::{
@@ -151,6 +154,23 @@ pub fn event_pump(
 	}
 
 	Ok(EventState::NotConsumed)
+}
+
+pub fn navigate_table(
+	action: Navigation,
+	table: &mut ratatui::widgets::TableState,
+	height: usize,
+	count: usize,
+) -> bool {
+	if count == 0 {
+		return false;
+	}
+	let selected = table.selected().unwrap_or(0);
+	let (next, top) =
+		action.scroll(selected, table.offset(), height, count);
+	table.select(Some(next));
+	*table.offset_mut() = top;
+	next != selected
 }
 
 /// helper fn to simplify delegating command
@@ -249,6 +269,15 @@ impl From<bool> for EventState {
 
 /// base component trait
 pub trait Component {
+	// Text dialogs must keep receiving literal keystrokes by default.
+	fn key_scope(&self) -> KeyScope {
+		KeyScope::Blocked
+	}
+
+	fn navigate(&mut self, _action: Navigation) -> Result<()> {
+		Ok(())
+	}
+
 	///
 	fn commands(
 		&self,

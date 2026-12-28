@@ -6,6 +6,7 @@ use crate::{args::get_app_config_path, strings::symbol};
 
 use super::{
 	key_list::{GituiKeyEvent, KeysList},
+	navigation::Navigation,
 	symbols::KeySymbols,
 };
 
@@ -71,6 +72,29 @@ impl KeyConfig {
 			KeyCode::Esc => &self.symbols.esc,
 			_ => "?",
 		}
+	}
+
+	pub fn navigation_hint(&self, action: Navigation) -> String {
+		let mut hint = action
+			.binding(&self.keys)
+			.map_or_else(String::new, |key| self.get_hint(key));
+		for (key, target) in self.keys.motions() {
+			if target == action && key.code != KeyCode::Null {
+				if !hint.is_empty() {
+					hint.push('/');
+				}
+				hint.push_str(&self.get_hint(key));
+			}
+		}
+		for (seq, target) in &self.keys.sequences {
+			if *target == action {
+				if !hint.is_empty() {
+					hint.push('/');
+				}
+				hint.push_str(seq);
+			}
+		}
+		hint
 	}
 
 	pub fn get_hint(&self, ev: GituiKeyEvent) -> String {
@@ -143,6 +167,37 @@ mod tests {
 			KeyModifiers::CONTROL,
 		));
 		assert_eq!(h, "^c");
+	}
+
+	#[test]
+	fn navigation_hints_follow_remapped_keys() {
+		use crate::{queue::AppTabs, strings::commands};
+		let mut config = KeyConfig::default();
+		config.keys.tab_reflog = GituiKeyEvent::new(
+			KeyCode::Char('7'),
+			KeyModifiers::NONE,
+		);
+		config.keys.log_find = GituiKeyEvent::new(
+			KeyCode::Char('/'),
+			KeyModifiers::NONE,
+		);
+		let config = Rc::new(config);
+		assert!(matches!(
+			config.keys.direct_tab(&KeyCode::Char('7').into()),
+			Some(AppTabs::Reflog)
+		));
+		assert_eq!(
+			commands::toggle_tabs_direct(&config).name,
+			"Tab [123457]"
+		);
+		assert_eq!(
+			commands::toggle_tabs(&config).name,
+			"Next [⇥] Prev [⇧⇤]"
+		);
+		assert_eq!(
+			commands::log_find_commit(&config).name,
+			"Find [/]"
+		);
 	}
 
 	#[test]

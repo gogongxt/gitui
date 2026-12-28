@@ -4,7 +4,77 @@ use asyncgit::sync::CommitId;
 use unicode_truncate::UnicodeTruncateStr;
 use unicode_width::UnicodeWidthStr;
 
-use crate::keys::SharedKeyConfig;
+use crate::keys::{Navigation, SharedKeyConfig};
+
+const fn navigation_label(action: Navigation) -> &'static str {
+	match action {
+		Navigation::Home => "Top",
+		Navigation::End => "Bottom",
+		Navigation::LogJumpHead => "HEAD",
+		Navigation::PageUp => "Page up",
+		Navigation::PageDown => "Page down",
+		Navigation::LogToggleGraph => "Toggle graph",
+		Navigation::HalfPageUp => "Half page up",
+		Navigation::HalfPageDown => "Half page down",
+		Navigation::ViewTop => "Align top",
+		Navigation::ViewCenter => "Center",
+		Navigation::ViewBottom => "Align bottom",
+		Navigation::NextHunk => "Next hunk",
+		Navigation::PreviousHunk => "Prev hunk",
+	}
+}
+
+fn sequence_keys(keys: &str) -> String {
+	if keys.contains(['[', ']']) {
+		format!("‹{keys}›")
+	} else {
+		format!("[{keys}]")
+	}
+}
+
+pub fn sequence_hint<'a>(
+	prefix: &str,
+	matches: impl Iterator<Item = &'a (String, Navigation)>,
+) -> String {
+	use std::fmt::Write;
+	let mut hint = format!("{prefix}…");
+	for (seq, action) in matches {
+		let _ = write!(
+			hint,
+			"  {} {}",
+			sequence_keys(seq),
+			navigation_label(*action)
+		);
+	}
+	hint.push_str("  [Esc] Cancel");
+	hint
+}
+
+pub fn hint_lines(
+	hint: &str,
+	width: usize,
+) -> Vec<ratatui::text::Line<'_>> {
+	use ratatui::text::Line;
+	let mut lines = Vec::new();
+	let mut line = Line::default();
+	let mut used = 0;
+	for item in hint.split("  ") {
+		let size = item.width();
+		if used > 0 && used + 2 + size > width {
+			lines.push(line);
+			line = Line::default();
+			used = 0;
+		}
+		if used > 0 {
+			line.push_span("  ");
+			used += 2;
+		}
+		line.push_span(item);
+		used += size;
+	}
+	lines.push(line);
+	lines
+}
 
 pub mod order {
 	pub const RARE_ACTION: i8 = 30;
@@ -563,7 +633,7 @@ pub mod commit {
 
 pub mod commands {
 	use crate::components::CommandText;
-	use crate::keys::SharedKeyConfig;
+	use crate::keys::{Navigation, SharedKeyConfig};
 
 	static CMD_GROUP_GENERAL: &str = "-- General --";
 	static CMD_GROUP_DIFF: &str = "-- Diff --";
@@ -574,13 +644,45 @@ pub mod commands {
 	static CMD_GROUP_LOG: &str = "-- Log --";
 	static CMD_GROUP_BRANCHES: &str = "-- Branches --";
 
+	pub fn navigation_sequence(
+		keys: &str,
+		action: Navigation,
+	) -> CommandText {
+		let (desc, group) = match action {
+			Navigation::LogJumpHead | Navigation::LogToggleGraph => {
+				("navigate Log", CMD_GROUP_LOG)
+			}
+			Navigation::NextHunk | Navigation::PreviousHunk => {
+				("jump between hunks of this file", CMD_GROUP_DIFF)
+			}
+			Navigation::ViewCenter
+			| Navigation::ViewTop
+			| Navigation::ViewBottom => (
+				"align the selected row without moving it",
+				"-- Navigation --",
+			),
+			_ => ("move within the focused view", "-- Navigation --"),
+		};
+		CommandText::new(
+			format!(
+				"{} {}",
+				super::navigation_label(action),
+				super::sequence_keys(keys)
+			),
+			desc,
+			group,
+		)
+	}
+
 	pub fn toggle_tabs(key_config: &SharedKeyConfig) -> CommandText {
 		CommandText::new(
 			format!(
-				"Next [{}]",
-				key_config.get_hint(key_config.keys.tab_toggle)
+				"Next [{}] Prev [{}]",
+				key_config.get_hint(key_config.keys.tab_toggle),
+				key_config
+					.get_hint(key_config.keys.tab_toggle_reverse),
 			),
-			"switch to next tab",
+			"switch to the next or previous tab",
 			CMD_GROUP_GENERAL,
 		)
 	}
@@ -607,15 +709,14 @@ pub mod commands {
 	pub fn toggle_tabs_direct(
 		key_config: &SharedKeyConfig,
 	) -> CommandText {
+		let hints: String = key_config
+			.keys
+			.tab_bindings()
+			.into_iter()
+			.map(|(_, key)| key_config.get_hint(key))
+			.collect();
 		CommandText::new(
-			format!(
-				"Tab [{}{}{}{}{}]",
-				key_config.get_hint(key_config.keys.tab_status),
-				key_config.get_hint(key_config.keys.tab_log),
-				key_config.get_hint(key_config.keys.tab_files),
-				key_config.get_hint(key_config.keys.tab_stashing),
-				key_config.get_hint(key_config.keys.tab_stashes),
-			),
+			format!("Tab [{hints}]"),
 			"switch top level tabs directly",
 			CMD_GROUP_GENERAL,
 		)
@@ -834,8 +935,8 @@ pub mod commands {
 		CommandText::new(
 			format!(
 				"Jump up/down [{},{},{},{}]",
-				key_config.get_hint(key_config.keys.home),
-				key_config.get_hint(key_config.keys.end),
+				key_config.navigation_hint(Navigation::Home),
+				key_config.navigation_hint(Navigation::End),
 				key_config.get_hint(key_config.keys.move_up),
 				key_config.get_hint(key_config.keys.move_down)
 			),
@@ -1690,7 +1791,7 @@ pub mod commands {
 		CommandText::new(
 			format!(
 				"Find [{}]",
-				key_config.get_hint(key_config.keys.file_find),
+				key_config.get_hint(key_config.keys.log_find),
 			),
 			"start commit search",
 			CMD_GROUP_LOG,
@@ -1713,7 +1814,7 @@ pub mod commands {
 		key_config: &SharedKeyConfig,
 	) -> CommandText {
 		CommandText::new(
-			format!("HEAD [{}]", key_config.get_hint(key_config.keys.log_jump_head)),
+			format!("HEAD [{}]", key_config.navigation_hint(Navigation::LogJumpHead)),
 			"jump to the checked-out commit without changing branches",
 			CMD_GROUP_LOG,
 		)
@@ -1725,7 +1826,8 @@ pub mod commands {
 		CommandText::new(
 			format!(
 				"Toggle Graph [{}]",
-				key_config.get_hint(key_config.keys.log_toggle_graph),
+				key_config
+					.navigation_hint(Navigation::LogToggleGraph),
 			),
 			"switch between the all-refs graph and HEAD history",
 			CMD_GROUP_LOG,
