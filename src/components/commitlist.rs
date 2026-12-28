@@ -379,7 +379,7 @@ impl CommitList {
 		true
 	}
 
-	fn jump_match(&mut self, forward: bool) -> bool {
+	pub fn jump_match(&mut self, forward: bool) -> bool {
 		let positions = &self.match_positions;
 		if positions.is_empty() {
 			return false;
@@ -866,17 +866,12 @@ impl Component for CommitList {
 
 	fn event(&mut self, ev: &Event) -> Result<EventState> {
 		if let Event::Key(k) = ev {
-			let (prev, next) = self.key_config.keys.log_match_keys();
 			let selection_changed =
 				if key_match(k, self.key_config.keys.move_up) {
 					self.move_selection(ScrollType::Up)?
 				} else if key_match(k, self.key_config.keys.move_down)
 				{
 					self.move_selection(ScrollType::Down)?
-				} else if key_match(k, prev) {
-					self.jump_match(false)
-				} else if key_match(k, next) {
-					self.jump_match(true)
 				} else if key_match(k, self.key_config.keys.shift_up)
 					|| key_match(k, self.key_config.keys.home)
 				{

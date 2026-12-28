@@ -1188,6 +1188,14 @@ impl App {
 
 		command_pump(&mut res, force_all, &self.components());
 		if force_all {
+			res.push(
+				CommandInfo::new(
+					strings::commands::log_matches(&self.key_config),
+					true,
+					true,
+				)
+				.hidden(),
+			);
 			let mut add = |hint: &str, action| {
 				let text = strings::commands::navigation_sequence(
 					hint, action,

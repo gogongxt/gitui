@@ -1534,8 +1534,15 @@ impl Component for DiffComponent {
 	fn event(&mut self, ev: &Event) -> Result<EventState> {
 		if self.focused() {
 			if let Event::Key(e) = ev {
-				return if key_match(e, self.key_config.keys.move_down)
-					|| key_match(e, self.key_config.keys.popup_down)
+				let keys = &self.key_config.keys;
+				return if keys.diff_hunk_next.matches(e) {
+					self.diff_hunk_move_up_down(1);
+					Ok(EventState::Consumed)
+				} else if keys.diff_hunk_prev.matches(e) {
+					self.diff_hunk_move_up_down(-1);
+					Ok(EventState::Consumed)
+				} else if key_match(e, keys.move_down)
+					|| key_match(e, keys.popup_down)
 				{
 					self.move_selection(ScrollType::Down);
 					Ok(EventState::Consumed)
@@ -1600,18 +1607,6 @@ impl Component for DiffComponent {
 					) {
 					self.horizontal_scroll
 						.move_right(HorizontalScrollType::End);
-					Ok(EventState::Consumed)
-				} else if key_match(
-					e,
-					self.key_config.keys.diff_hunk_next,
-				) {
-					self.diff_hunk_move_up_down(1);
-					Ok(EventState::Consumed)
-				} else if key_match(
-					e,
-					self.key_config.keys.diff_hunk_prev,
-				) {
-					self.diff_hunk_move_up_down(-1);
 					Ok(EventState::Consumed)
 				} else if key_match(e, self.key_config.keys.edit_file)
 					&& self.can_edit_file()
@@ -2725,6 +2720,51 @@ mod tests {
 			None,
 			"hunk header has no new_lineno"
 		);
+	}
+
+	#[test]
+	fn hunk_keys_take_priority_over_popup_scrolling() -> Result<()> {
+		use asyncgit::sync::diff::Hunk;
+		let mut env = Environment::test_env();
+		let keys = &mut Rc::make_mut(&mut env.key_config).keys;
+		keys.popup_down = GituiKeyEvent::new(
+			KeyCode::Char('n'),
+			KeyModifiers::CONTROL,
+		);
+		keys.popup_up = GituiKeyEvent::new(
+			KeyCode::Char('p'),
+			KeyModifiers::CONTROL,
+		);
+		let mut view = DiffComponent::new(&env, false);
+		let diff = FileDiff {
+			hunks: vec![
+				Hunk {
+					lines: vec![DiffLine::default(); 8],
+					..Hunk::default()
+				};
+				3
+			],
+			lines: 24,
+			..FileDiff::default()
+		};
+		view.update("a".into(), false, diff, DiffType::WorkDir);
+		view.focus(true);
+		for (c, modifiers, hunk) in [
+			('n', KeyModifiers::NONE, 1),
+			('n', KeyModifiers::CONTROL, 2),
+			('n', KeyModifiers::CONTROL, 2),
+			('N', KeyModifiers::SHIFT, 1),
+			('p', KeyModifiers::NONE, 0),
+			('n', KeyModifiers::NONE, 1),
+			('p', KeyModifiers::CONTROL, 0),
+			('p', KeyModifiers::CONTROL, 0),
+		] {
+			let key = KeyEvent::new(KeyCode::Char(c), modifiers);
+			assert!(view.event(&Event::Key(key))?.is_consumed());
+			assert_eq!(view.selected_hunk, Some(hunk));
+			assert_eq!(view.selection.get_end(), hunk * 8);
+		}
+		Ok(())
 	}
 
 	#[test]

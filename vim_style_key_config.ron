@@ -22,6 +22,7 @@
     half_page_down: Some(( code: Char('d'), modifiers: "CONTROL")),
     full_page_up: Some(( code: Char('b'), modifiers: "CONTROL")),
     full_page_down: Some(( code: Char('f'), modifiers: "CONTROL")),
+    // Inherit n/Ctrl+n and N/p/Ctrl+p for Log matches and Diff hunks.
     log_jump_back: Some(( code: Char('o'), modifiers: "CONTROL")),
     log_jump_forward: Some(( code: Char('i'), modifiers: "CONTROL")),
     log_toggle_graph: Some(( code: Char('p'), modifiers: "ALT")),

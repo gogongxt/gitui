@@ -24,7 +24,7 @@ use asyncgit::{
 	CommitFilesParams, LogLandmark, LogScope, ProgressPercent,
 };
 use crossbeam_channel::Sender;
-use crossterm::event::Event;
+use crossterm::event::{Event, KeyEvent};
 use indexmap::IndexSet;
 use ratatui::{
 	layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -363,6 +363,18 @@ impl Revlog {
 		!matches!(self.search, LogSearch::Off)
 	}
 
+	fn match_direction(&self, key: &KeyEvent) -> Option<bool> {
+		if !self.is_in_search_mode() {
+			return None;
+		}
+		let keys = &self.key_config.keys;
+		if keys.log_match_next.matches(key) {
+			Some(true)
+		} else {
+			keys.log_match_prev.matches(key).then_some(false)
+		}
+	}
+
 	fn draw_search(&self, f: &mut Frame, area: Rect) {
 		let (text, title) = match &self.search {
 			LogSearch::Searching(_, options, progress, _) => (
@@ -376,8 +388,7 @@ impl Revlog {
 			),
 			LogSearch::Results(results) => {
 				let info = self.list.highlighted_selection_info();
-				let (prev, next) =
-					self.key_config.keys.log_match_keys();
+				let keys = &self.key_config.keys;
 
 				(
 					format!(
@@ -389,8 +400,10 @@ impl Revlog {
 						"({}/{}) Prev [{}] Next [{}]",
 						info.0,
 						info.1,
-						self.key_config.get_hint(prev),
-						self.key_config.get_hint(next)
+						self.key_config
+							.get_hints(&keys.log_match_prev),
+						self.key_config
+							.get_hints(&keys.log_match_next)
 					),
 				)
 			}
@@ -514,6 +527,13 @@ impl Component for Revlog {
 	fn event(&mut self, ev: &Event) -> Result<EventState> {
 		if self.visible {
 			if let Event::Key(key) = ev {
+				// Even a search with no other match owns `p` (Push Tags).
+				if let Some(forward) = self.match_direction(key) {
+					if self.list.jump_match(forward) {
+						self.update_view()?;
+					}
+					return Ok(EventState::Consumed);
+				}
 				if key_match(key, self.key_config.keys.tab_toggle)
 					&& self.tab_is_forward()
 				{
@@ -812,10 +832,12 @@ impl Component for Revlog {
 			self.visible || force_all,
 		));
 
+		let push = (&self.key_config.keys.push).into();
 		out.push(CommandInfo::new(
 			strings::commands::push_tags(&self.key_config),
 			true,
-			self.visible || force_all,
+			(self.visible && self.match_direction(&push).is_none())
+				|| force_all,
 		));
 
 		for command in [
@@ -854,6 +876,44 @@ impl Component for Revlog {
 
 		self.update()?;
 
+		Ok(())
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crossterm::event::{KeyCode, KeyModifiers};
+
+	#[test]
+	fn search_owns_match_keys_even_without_a_destination(
+	) -> Result<()> {
+		let env = Environment::test_env();
+		let mut log = Revlog::new(&env);
+		log.visible = true;
+		log.search = LogSearch::Results(LogSearchResult {
+			options: LogFilterSearchOptions::default(),
+			duration: Duration::ZERO,
+		});
+		for (c, modifiers, forward) in [
+			('n', KeyModifiers::NONE, true),
+			('n', KeyModifiers::CONTROL, true),
+			('N', KeyModifiers::SHIFT, false),
+			('p', KeyModifiers::NONE, false),
+			('p', KeyModifiers::CONTROL, false),
+		] {
+			let key = KeyEvent::new(KeyCode::Char(c), modifiers);
+			assert_eq!(log.match_direction(&key), Some(forward));
+			assert!(log.event(&Event::Key(key))?.is_consumed());
+		}
+		assert!(env.queue.pop().is_none());
+		log.search = LogSearch::Off;
+		let p = Event::Key(KeyCode::Char('p').into());
+		assert!(log.event(&p)?.is_consumed());
+		assert!(matches!(
+			env.queue.pop(),
+			Some(InternalEvent::ConfirmAction(Action::PushTags))
+		));
 		Ok(())
 	}
 }

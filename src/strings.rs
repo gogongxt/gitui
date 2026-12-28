@@ -716,6 +716,18 @@ pub mod commands {
 		)
 	}
 
+	pub fn log_matches(config: &SharedKeyConfig) -> CommandText {
+		CommandText::new(
+			format!(
+				"Next match [{}] Prev match [{}]",
+				config.get_hints(&config.keys.log_match_next),
+				config.get_hints(&config.keys.log_match_prev)
+			),
+			"move between Log search results",
+			CMD_GROUP_LOG,
+		)
+	}
+
 	pub fn toggle_tabs(
 		key_config: &SharedKeyConfig,
 		tab_is_forward: bool,
@@ -970,7 +982,7 @@ pub mod commands {
 		CommandText::new(
 			format!(
 				"Next hunk [{}]",
-				key_config.get_hint(key_config.keys.diff_hunk_next),
+				key_config.get_hints(&key_config.keys.diff_hunk_next),
 			),
 			"move cursor to next hunk",
 			CMD_GROUP_DIFF,
@@ -982,7 +994,7 @@ pub mod commands {
 		CommandText::new(
 			format!(
 				"Prev hunk [{}]",
-				key_config.get_hint(key_config.keys.diff_hunk_prev),
+				key_config.get_hints(&key_config.keys.diff_hunk_prev),
 			),
 			"move cursor to prev hunk",
 			CMD_GROUP_DIFF,

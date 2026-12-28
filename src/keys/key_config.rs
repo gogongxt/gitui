@@ -5,7 +5,7 @@ use std::{fs::canonicalize, path::PathBuf, rc::Rc};
 use crate::{args::get_app_config_path, strings::symbol};
 
 use super::{
-	key_list::{GituiKeyEvent, KeysList},
+	key_list::{GituiKeyEvent, KeyBindings, KeysList},
 	navigation::Navigation,
 	symbols::KeySymbols,
 };
@@ -97,6 +97,14 @@ impl KeyConfig {
 		hint
 	}
 
+	pub fn get_hints(&self, keys: &KeyBindings) -> String {
+		use itertools::Itertools;
+		if keys.0.is_empty() {
+			return "unbound".into();
+		}
+		keys.0.iter().map(|&k| self.get_hint(k)).join("/")
+	}
+
 	pub fn get_hint(&self, ev: GituiKeyEvent) -> String {
 		match ev.code {
 			KeyCode::Down
@@ -167,6 +175,24 @@ mod tests {
 			KeyModifiers::CONTROL,
 		));
 		assert_eq!(h, "^c");
+	}
+
+	#[test]
+	fn search_and_hunk_hints_show_all_five_keys() {
+		use crate::strings::commands;
+		let config = SharedKeyConfig::default();
+		assert_eq!(
+			commands::log_matches(&config).name,
+			"Next match [n/^n] Prev match [⇧N/p/^p]"
+		);
+		assert_eq!(
+			commands::diff_hunk_next(&config).name,
+			"Next hunk [n/^n]"
+		);
+		assert_eq!(
+			commands::diff_hunk_prev(&config).name,
+			"Prev hunk [⇧N/p/^p]"
+		);
 	}
 
 	#[test]

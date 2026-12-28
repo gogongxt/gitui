@@ -63,9 +63,15 @@ In Log and Diff, `]` moves down and `[` moves up, without wrapping. Log jumps us
 | --- | --- | --- |
 | `Ctrl+d` / `Ctrl+u` | Down / up half a pane | `half_page_down` / `half_page_up` |
 | `Ctrl+f` / `Ctrl+b` | Down / up one pane | `full_page_down` / `full_page_up` |
+| `n` or `Ctrl+n` | Next Log search result / next Diff hunk | `log_match_next` / `diff_hunk_next` |
+| `N`, `p` or `Ctrl+p` | Previous Log search result / previous Diff hunk | `log_match_prev` / `diff_hunk_prev` |
 | `Ctrl+o` / `Ctrl+i` | Back / forward in Log jump history | `log_jump_back` / `log_jump_forward` |
 
 `PageUp` and `PageDown` remain available. `1`–`6` switch tabs immediately.
+
+Start a Log search with `f` (or your `log_find` key, such as `/`). Results wrap at both ends. While a search is active, `p` goes to the previous result instead of opening Push Tags. Exit the search to use `p` for Push Tags again.
+
+Diff hunks stop at the first and last hunk. In the Vim layout, `Ctrl+n` / `Ctrl+p` jump between hunks when the Diff has focus and move down / up in popups. Setting any of the four Log match or Diff hunk fields above replaces just that action's default keys. Popup keys (`popup_down` / `popup_up`) are independent.
 
 Log remembers up to 100 jump positions by commit ID and screen row, not every cursor or page movement. Jumps include `gg`, `G`, HEAD, a commit hash, search results and bracket motions. A new jump after going back clears forward history. Entries missing from the current history are skipped.
 

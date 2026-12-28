@@ -40,14 +40,44 @@ impl From<&GituiKeyEvent> for KeyEvent {
 	}
 }
 
+const NEXT: [GituiKeyEvent; 2] = [
+	GituiKeyEvent::character('n'),
+	GituiKeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
+];
+const PREVIOUS: [GituiKeyEvent; 3] = [
+	GituiKeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT),
+	GituiKeyEvent::character('p'),
+	GituiKeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+];
+
+// A single binding in key_bindings.ron replaces that action's defaults.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(from = "GituiKeyEvent")]
+pub struct KeyBindings(pub(super) Vec<GituiKeyEvent>);
+
+impl From<GituiKeyEvent> for KeyBindings {
+	fn from(key: GituiKeyEvent) -> Self {
+		Self(vec![key])
+	}
+}
+
+impl KeyBindings {
+	pub fn matches(&self, key: &KeyEvent) -> bool {
+		self.0
+			.contains(&GituiKeyEvent::new(key.code, key.modifiers))
+	}
+}
+
 // Declare each binding once so sequence prefixes can be checked against
 // every single-key shortcut, including future additions.
 macro_rules! define_keys {
-	($($name:ident: $code:expr $(, $modifier:ident)?;)+) => {
+	($($name:ident: $code:expr $(, $modifier:ident)?;)+
+	 @multiple $($group:ident: $defaults:ident;)+) => {
 		#[derive(Debug, Clone, Patch)]
 		#[patch(attribute(derive(Deserialize, Debug)))]
 		pub struct KeysList {
 			$(pub $name: GituiKeyEvent,)+
+			$(pub $group: KeyBindings,)+
 			pub sequences: Vec<(String, Navigation)>,
 		}
 
@@ -58,20 +88,29 @@ macro_rules! define_keys {
 						$code,
 						KeyModifiers::NONE $(| KeyModifiers::$modifier)?,
 					),)+
+					$($group: KeyBindings($defaults.to_vec()),)+
 					sequences: Navigation::defaults(),
 				}
 			}
 		}
 
 		impl KeysListPatch {
+			fn singles(&self) -> impl Iterator<Item = GituiKeyEvent> {
+				[$(self.$name,)+].into_iter().flatten()
+			}
+
 			fn explicit(&self, key: GituiKeyEvent) -> bool {
-				$(self.$name == Some(key))||+
+				self.singles().any(|k| k == key)
+					|| [$(self.$group.as_ref(),)+].into_iter()
+						.flatten().any(|g| g.0.contains(&key))
 			}
 		}
 
 		impl KeysList {
 			fn binding_count(&self, key: GituiKeyEvent) -> usize {
-				[$(self.$name,)+].iter().filter(|&&k| k == key).count()
+				[$(self.$name,)+].into_iter()
+					$(.chain(self.$group.0.iter().copied()))+
+					.filter(|&k| k == key).count()
 			}
 		}
 	};
@@ -163,8 +202,6 @@ define_keys! {
 	open_file_tree: KeyCode::Char('F'), SHIFT;
 	file_find: KeyCode::Char('f');
 	branch_find: KeyCode::Char('f');
-	diff_hunk_next: KeyCode::Char('n');
-	diff_hunk_prev: KeyCode::Char('p');
 	diff_line_start: KeyCode::Char('0');
 	diff_line_end: KeyCode::Char('$');
 	stage_unstage_item: KeyCode::Enter;
@@ -184,6 +221,42 @@ define_keys! {
 	diff_mode_toggle: KeyCode::Char('p'), ALT;
 	log_toggle_graph: KeyCode::Char('p'), ALT;
 	log_jump_head: KeyCode::Char('h'), ALT;
+
+	@multiple
+	log_match_next: NEXT;
+	log_match_prev: PREVIOUS;
+	diff_hunk_next: NEXT;
+	diff_hunk_prev: PREVIOUS;
+}
+
+impl KeysListPatch {
+	fn reserved_in_pane(&self, key: GituiKeyEvent) -> bool {
+		// Popup navigation and commit history have their own focus.
+		let modal = [
+			self.popup_up,
+			self.popup_down,
+			self.commit_history_next,
+		];
+		let shared =
+			modal.into_iter().filter(|k| *k == Some(key)).count();
+		self.singles().filter(|&k| k == key).count() > shared
+	}
+
+	fn configure_aliases(&self, keys: &mut KeysList) {
+		for (bindings, opposite) in [
+			(&mut keys.log_match_next, &self.log_match_prev),
+			(&mut keys.log_match_prev, &self.log_match_next),
+			(&mut keys.diff_hunk_next, &self.diff_hunk_prev),
+			(&mut keys.diff_hunk_prev, &self.diff_hunk_next),
+		] {
+			bindings.0.retain(|key| {
+				!self.reserved_in_pane(*key)
+					&& !opposite
+						.as_ref()
+						.is_some_and(|g| g.0.contains(key))
+			});
+		}
+	}
 }
 
 impl KeysList {
@@ -225,6 +298,7 @@ impl KeysList {
 				*binding = unbound;
 			}
 		}
+		patch.configure_aliases(self);
 		self.apply(patch);
 		let sequences = std::mem::take(&mut self.sequences);
 		for (keys, action) in sequences {
@@ -299,20 +373,6 @@ impl KeysList {
 		]
 	}
 
-	pub fn log_match_keys(&self) -> (GituiKeyEvent, GituiKeyEvent) {
-		let binding = |key, fallback| {
-			if key == self.move_up || key == self.move_down {
-				GituiKeyEvent::new(
-					KeyCode::Char(fallback),
-					KeyModifiers::CONTROL,
-				)
-			} else {
-				key
-			}
-		};
-		(binding(self.popup_up, 'p'), binding(self.popup_down, 'n'))
-	}
-
 	pub fn init(file: PathBuf) -> Self {
 		let mut keys_list = Self::default();
 		if let Ok(f) = File::open(file) {
@@ -343,6 +403,10 @@ mod tests {
 			.expect("vim style config format incorrect");
 		keys_list.configure(patch);
 		assert_eq!(keys_list.sequences, Navigation::defaults());
+		assert_eq!(keys_list.log_match_next.0, NEXT);
+		assert_eq!(keys_list.log_match_prev.0, PREVIOUS);
+		assert_eq!(keys_list.diff_hunk_next.0, NEXT);
+		assert_eq!(keys_list.diff_hunk_prev.0, PREVIOUS);
 		assert_eq!(
 			keys_list.log_toggle_graph,
 			keys_list.diff_mode_toggle
@@ -377,6 +441,53 @@ mod tests {
 	}
 
 	#[test]
+	fn log_matches_can_share_popup_keys_or_be_remapped_separately(
+	) -> anyhow::Result<()> {
+		let popups = r#"
+			popup_down: Some((code: Char('n'), modifiers: "CONTROL")),
+			popup_up: Some((code: Char('p'), modifiers: "CONTROL")),
+		"#;
+		let keys = keymap(&format!("({popups})"))?;
+		assert_eq!(keys.log_match_next.0, NEXT);
+		assert_eq!(keys.log_match_prev.0, PREVIOUS);
+		assert_eq!(keys.diff_hunk_next.0, NEXT);
+		assert_eq!(keys.diff_hunk_prev.0, PREVIOUS);
+
+		let custom = keymap(&format!(
+			r#"({popups}
+			log_match_next: Some((code: Char('n'), modifiers: "")),
+			log_match_prev: Some((code: Char('N'), modifiers: "SHIFT")),
+		)"#
+		))?;
+		assert_eq!(custom.log_match_next.0, [NEXT[0]]);
+		assert_eq!(custom.log_match_prev.0, [PREVIOUS[0]]);
+		assert_eq!(custom.diff_hunk_next.0, NEXT);
+		assert_eq!(custom.diff_hunk_prev.0, PREVIOUS);
+		assert_eq!(custom.popup_down, keys.popup_down);
+		assert_eq!(custom.popup_up, keys.popup_up);
+		Ok(())
+	}
+
+	#[test]
+	fn explicit_hunk_keys_override_aliases_without_changing_log(
+	) -> anyhow::Result<()> {
+		let keys = keymap(
+			r#"(
+			diff_hunk_next: Some((code: Char('p'), modifiers: "")),
+			open_help: Some((code: Char('N'), modifiers: "SHIFT")),
+		)"#,
+		)?;
+		assert_eq!(
+			keys.diff_hunk_next.0,
+			[GituiKeyEvent::character('p')]
+		);
+		assert_eq!(keys.diff_hunk_prev.0, [PREVIOUS[2]]);
+		assert_eq!(keys.log_match_next.0, NEXT);
+		assert_eq!(keys.log_match_prev.0, PREVIOUS[1..]);
+		Ok(())
+	}
+
+	#[test]
 	fn legacy_paging_pairs_keep_physical_page_keys(
 	) -> anyhow::Result<()> {
 		for (up, down) in [('u', 'd'), ('b', 'f')] {
@@ -400,6 +511,7 @@ mod tests {
 		let keys = keymap(
 			r#"(
 			open_help: Some((code: Char('d'), modifiers: "CONTROL")),
+			log_find: Some((code: Char('n'), modifiers: "")),
 			log_jump_forward: Some((code: Char('h'), modifiers: "")),
 			full_page_up: Some((code: F(8), modifiers: "")),
 		)"#,
@@ -415,6 +527,10 @@ mod tests {
 		};
 		let help = (&keys.open_help).into();
 		assert_eq!(send(help), Some(ResolvedKey::Key(help)));
+		assert!(!keys
+			.log_match_next
+			.matches(&(&keys.log_find).into()));
+		assert_eq!(keys.log_match_next.0, [NEXT[1]]);
 		assert!(!keys.tab_aliases_forward());
 		assert_eq!(
 			send(KeyCode::F(8).into()),
