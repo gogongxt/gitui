@@ -23,7 +23,7 @@
     full_page_up: Some(( code: Char('b'), modifiers: "CONTROL")),
     full_page_down: Some(( code: Char('f'), modifiers: "CONTROL")),
     log_toggle_graph: Some(( code: Char('p'), modifiers: "ALT")),
-    // Inherit gg, G, gh, zz, zt, zb and bracket motions (see KEY_CONFIG.md).
+    // Inherit gg, G, gh, zz, zt, zb, folds and bracket motions (see KEY_CONFIG.md).
     shift_up: Some(( code: Char('K'), modifiers: "SHIFT")),
     shift_down: Some(( code: Char('J'), modifiers: "SHIFT")),
 

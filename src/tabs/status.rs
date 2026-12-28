@@ -744,7 +744,9 @@ impl Component for Status {
 	}
 
 	fn navigate(&mut self, action: Navigation) -> Result<()> {
-		if self.is_focus_on_diff() {
+		if self.is_focus_on_diff()
+			&& action.file_direction().is_none()
+		{
 			return self.diff.navigate(action);
 		}
 		match self.diff_target {

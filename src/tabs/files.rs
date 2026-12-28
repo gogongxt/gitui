@@ -6,6 +6,7 @@ use crate::{
 		visibility_blocking, CommandBlocking, CommandInfo, Component,
 		DrawableComponent, EventState, RevisionFilesComponent,
 	},
+	keys::{KeyScope, Navigation},
 	AsyncNotification,
 };
 use anyhow::Result;
@@ -77,6 +78,14 @@ impl DrawableComponent for FilesTab {
 }
 
 impl Component for FilesTab {
+	fn key_scope(&self) -> KeyScope {
+		self.files.key_scope()
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		self.files.navigate(action)
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,

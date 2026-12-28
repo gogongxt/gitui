@@ -46,8 +46,12 @@ Press `Esc` or your `exit_popup` key to cancel. A sequence times out one second 
 | Panes with a selected row | `zz` / `zt` / `zb` | Keep the selection and place it at the center / top / bottom, as far as the edges allow | `ViewCenter` / `ViewTop` / `ViewBottom` |
 | Log | `gh` | Select HEAD, like `Alt+h`, without checking anything out | `LogJumpHead` |
 | Diff | `]c` / `[c` | Next / previous hunk | `NextHunk` / `PreviousHunk` |
+| Multi-file Diff | `]f` / `[f` | Next / previous visible file, keeping Diff focused and staged and unstaged changes separate | `NextFile` / `PreviousFile` |
+| File trees | `za` / `zo` / `zc` | Toggle / open / close a directory | `FoldToggle` / `FoldOpen` / `FoldClose` |
+| File trees | `zO` / `zC` | Open / close a subtree recursively | `FoldOpenRecursive` / `FoldCloseRecursive` |
+| File trees | `zR` / `zM` | Open / close all directories | `FoldOpenAll` / `FoldCloseAll` |
 
-In Diff, `]` moves down and `[` moves up, without wrapping.
+In Diff, `]` moves down and `[` moves up, without wrapping. Directory commands work in Status, Files, Stashing and commit file lists. On a file they target its parent directory. `zM` leaves the Files root (`.`) open.
 
 ### Single-key motions
 

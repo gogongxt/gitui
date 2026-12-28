@@ -217,7 +217,9 @@ impl Component for CommitDetailsComponent {
 	}
 
 	fn navigate(&mut self, action: Navigation) -> Result<()> {
-		if self.focus == Focus::Files {
+		if self.focus == Focus::Files
+			|| action.file_direction().is_some()
+		{
 			self.file_tree.navigate(action)
 		} else {
 			self.single_details.navigate(action)

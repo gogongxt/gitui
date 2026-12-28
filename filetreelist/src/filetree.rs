@@ -17,10 +17,38 @@ pub enum MoveSelection {
 	PageUp,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Direction {
-	Up,
-	Down,
+/// A fold operates on one directory row, its subtree, or the whole tree.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Fold {
+	Toggle,
+	Open,
+	Close,
+	OpenRecursive,
+	CloseRecursive,
+	OpenAll,
+	CloseAll,
+}
+
+impl Fold {
+	pub const fn is_all(self) -> bool {
+		matches!(self, Self::OpenAll | Self::CloseAll)
+	}
+
+	pub const fn is_recursive(self) -> bool {
+		matches!(self, Self::OpenRecursive | Self::CloseRecursive)
+			|| self.is_all()
+	}
+
+	/// Return the new collapsed state for a targeted directory.
+	pub const fn collapsed(self, current: bool) -> bool {
+		match self {
+			Self::Toggle => !current,
+			Self::Open | Self::OpenRecursive | Self::OpenAll => false,
+			Self::Close | Self::CloseRecursive | Self::CloseAll => {
+				true
+			}
+		}
+	}
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -68,10 +96,56 @@ impl FileTree {
 
 	///
 	pub fn collapse_but_root(&mut self) {
-		if !self.is_empty() {
-			self.items.collapse(0, true);
-			self.items.expand(0, false);
+		self.fold(Fold::CloseAll);
+	}
+
+	/// Fold the selected directory, or the nearest parent of a file.
+	pub fn fold(&mut self, fold: Fold) -> bool {
+		let Some(selection) = self.selection else {
+			return false;
+		};
+		let target = if fold.is_all() {
+			0
+		} else if self.items.tree_items[selection].kind().is_path() {
+			selection
+		} else if let Some(parent) = self.select_parent(selection) {
+			parent
+		} else {
+			return false;
+		};
+
+		if !self.items.fold(target, fold) {
+			return false;
 		}
+		if !self.is_visible_index(selection) {
+			self.selection = self.select_parent(selection);
+		}
+		self.visual_selection = self.calc_visual_selection();
+		true
+	}
+
+	/// Move by a number of visible rows after the cursor.
+	pub fn move_by(&mut self, down: bool, rows: usize) -> bool {
+		let Some(current) = self.calc_visual_selection() else {
+			return false;
+		};
+		let next = if down {
+			current
+				.index
+				.saturating_add(rows)
+				.min(current.count.saturating_sub(1))
+		} else {
+			current.index.saturating_sub(rows)
+		};
+		if current.index == next {
+			return false;
+		}
+		self.selection = self.items.visible.get(next).copied();
+		self.visual_selection = Some(VisualSelection {
+			index: next,
+			..current
+		});
+		true
 	}
 
 	/// iterates visible elements starting from `start_index_visual`
@@ -80,11 +154,8 @@ impl FileTree {
 		start_index_visual: usize,
 		max_amount: usize,
 	) -> TreeIterator<'_> {
-		let start = self
-			.visual_index_to_absolute(start_index_visual)
-			.unwrap_or_default();
 		TreeIterator::new(
-			self.items.iterate(start, max_amount),
+			self.items.iterate(start_index_visual, max_amount),
 			self.selection,
 		)
 	}
@@ -114,73 +185,62 @@ impl FileTree {
 
 	///
 	pub fn collapse_recursive(&mut self) {
-		if let Some(selection) = self.selection {
-			self.items.collapse(selection, true);
+		if self.selected_file().is_none() {
+			self.fold(Fold::CloseRecursive);
 		}
 	}
 
 	///
 	pub fn expand_recursive(&mut self) {
-		if let Some(selection) = self.selection {
-			self.items.expand(selection, true);
-		}
-	}
-
-	fn selection_page_updown(
-		&self,
-		current_index: usize,
-		direction: Direction,
-	) -> Option<usize> {
-		let page_size = self.window_height.get().unwrap_or(0);
-
-		if direction == Direction::Up {
-			self.get_new_selection(
-				(0..=current_index).rev(),
-				page_size,
-			)
-		} else {
-			self.get_new_selection(
-				current_index..(self.items.len()),
-				page_size,
-			)
+		if self.selected_file().is_none() {
+			self.fold(Fold::OpenRecursive);
 		}
 	}
 
 	///
 	pub fn move_selection(&mut self, dir: MoveSelection) -> bool {
-		self.selection.is_some_and(|selection| {
-			let new_index = match dir {
-				MoveSelection::Up => {
-					self.selection_updown(selection, Direction::Up)
-				}
-				MoveSelection::Down => {
-					self.selection_updown(selection, Direction::Down)
-				}
-				MoveSelection::Left => self.selection_left(selection),
-				MoveSelection::Right => {
-					self.selection_right(selection)
-				}
-				MoveSelection::Top => Some(0),
-				MoveSelection::End => self.selection_end(),
-				MoveSelection::PageUp => self
-					.selection_page_updown(selection, Direction::Up),
-				MoveSelection::PageDown => self
-					.selection_page_updown(
-						selection,
-						Direction::Down,
-					),
-			};
-
-			let changed_index =
-				new_index.is_some_and(|i| i != selection);
-
-			if changed_index {
-				self.selection = new_index;
-				self.visual_selection = self.calc_visual_selection();
+		let Some(current) = self.selection else {
+			return false;
+		};
+		let next = match dir {
+			MoveSelection::Up | MoveSelection::Down => {
+				return self
+					.move_by(matches!(dir, MoveSelection::Down), 1)
 			}
-
-			changed_index || new_index.is_some()
-		})
+			MoveSelection::PageUp | MoveSelection::PageDown => {
+				let rows = self
+					.window_height
+					.get()
+					.unwrap_or_default()
+					.saturating_sub(1);
+				return self.move_by(
+					matches!(dir, MoveSelection::PageDown),
+					rows,
+				);
+			}
+			MoveSelection::Left => {
+				let kind = self.items.tree_items[current].kind();
+				if kind.is_path() && !kind.is_path_collapsed() {
+					return self.fold(Fold::Close);
+				}
+				self.select_parent(current)
+			}
+			MoveSelection::Right => {
+				let kind = self.items.tree_items[current].kind();
+				if kind.is_path_collapsed() {
+					return self.fold(Fold::Open);
+				}
+				return kind.is_path() && self.move_by(true, 1);
+			}
+			MoveSelection::Top => self.items.visible.first().copied(),
+			MoveSelection::End => self.items.visible.last().copied(),
+		};
+		if next.is_none() {
+			return false;
+		}
+		self.selection = next;
+		self.visual_selection = self.calc_visual_selection();
+		true
 	}
 
 	pub fn select_file(&mut self, path: &Path) -> bool {
@@ -202,124 +262,23 @@ impl FileTree {
 		true
 	}
 
-	fn visual_index_to_absolute(
-		&self,
-		visual_index: usize,
-	) -> Option<usize> {
-		self.items
-			.iterate(0, self.items.len())
-			.enumerate()
-			.find_map(|(i, (abs, _))| {
-				if i == visual_index {
-					Some(abs)
-				} else {
-					None
-				}
-			})
-	}
-
 	fn calc_visual_selection(&self) -> Option<VisualSelection> {
-		self.selection.map(|selection_absolute| {
-			let mut count = 0;
-			let mut visual_index = 0;
-			for (index, _item) in
-				self.items.iterate(0, self.items.len())
-			{
-				if selection_absolute == index {
-					visual_index = count;
-				}
-
-				count += 1;
-			}
-
-			VisualSelection {
-				index: visual_index,
-				count,
-			}
+		let rows = &self.items.visible;
+		Some(VisualSelection {
+			index: rows.binary_search(&self.selection?).ok()?,
+			count: rows.len(),
 		})
-	}
-
-	fn selection_end(&self) -> Option<usize> {
-		let items_max = self.items.len().saturating_sub(1);
-
-		self.get_new_selection((0..=items_max).rev(), 1)
-	}
-
-	fn get_new_selection(
-		&self,
-		range: impl Iterator<Item = usize>,
-		take: usize,
-	) -> Option<usize> {
-		range
-			.filter(|index| self.is_visible_index(*index))
-			.take(take)
-			.last()
-	}
-
-	fn selection_updown(
-		&self,
-		current_index: usize,
-		direction: Direction,
-	) -> Option<usize> {
-		if direction == Direction::Up {
-			self.get_new_selection(
-				(0..=current_index.saturating_sub(1)).rev(),
-				1,
-			)
-		} else {
-			self.get_new_selection(
-				(current_index + 1)..(self.items.len()),
-				1,
-			)
-		}
 	}
 
 	fn select_parent(&self, current_index: usize) -> Option<usize> {
 		let current_indent =
 			self.items.tree_items[current_index].info().indent();
 
-		let range = (0..=current_index).rev();
-
-		range.filter(|index| self.is_visible_index(*index)).find(
-			|index| {
-				self.items.tree_items[*index].info().indent()
-					< current_indent
-			},
-		)
-	}
-
-	fn selection_left(
-		&mut self,
-		current_index: usize,
-	) -> Option<usize> {
-		let item = &mut self.items.tree_items[current_index];
-
-		if item.kind().is_path() && !item.kind().is_path_collapsed() {
-			self.items.collapse(current_index, false);
-			return Some(current_index);
-		}
-
-		self.select_parent(current_index)
-	}
-
-	fn selection_right(
-		&mut self,
-		current_selection: usize,
-	) -> Option<usize> {
-		let item = &mut self.items.tree_items[current_selection];
-
-		if item.kind().is_path() {
-			if item.kind().is_path_collapsed() {
-				self.items.expand(current_selection, false);
-				return Some(current_selection);
-			}
-			return self.selection_updown(
-				current_selection,
-				Direction::Down,
-			);
-		}
-
-		None
+		let rows = &self.items.visible;
+		let end = rows.partition_point(|&i| i < current_index);
+		rows[..end].iter().rev().copied().find(|&i| {
+			self.items.tree_items[i].info().indent() < current_indent
+		})
 	}
 
 	fn is_visible_index(&self, index: usize) -> bool {
@@ -332,9 +291,148 @@ impl FileTree {
 
 #[cfg(test)]
 mod test {
-	use crate::{FileTree, MoveSelection};
+	use crate::{FileTree, Fold, MoveSelection};
 	use pretty_assertions::assert_eq;
 	use std::{collections::BTreeSet, path::Path};
+
+	fn files(paths: &[&str]) -> FileTree {
+		let list: Vec<_> = paths.iter().map(Path::new).collect();
+		FileTree::new(&list, &BTreeSet::new()).unwrap()
+	}
+
+	fn visible(tree: &FileTree) -> Vec<&str> {
+		tree.iterate(0, usize::MAX)
+			.map(|(item, _)| item.info().full_path_str())
+			.collect()
+	}
+
+	#[test]
+	fn move_by_counts_visible_rows_after_the_cursor() {
+		let mut tree =
+			files(&["./a/b/file", "./c/m", "./c/n", "./z"]);
+		assert!(!tree.move_by(false, 1));
+		assert!(tree.move_by(true, 1));
+		assert_eq!(tree.selected_item().unwrap().path_str(), "a/b");
+		assert!(tree.fold(Fold::Close));
+		assert_eq!(tree.visual_selection().unwrap().count, 6);
+
+		assert!(tree.move_by(true, 2));
+		assert_eq!(
+			tree.selected_file().unwrap().full_path_str(),
+			"./c/m"
+		);
+		assert_eq!(tree.visual_selection().unwrap().index, 3);
+		assert!(tree.move_by(false, 2));
+		assert_eq!(tree.selection(), Some(1));
+
+		assert!(tree.move_by(true, 1));
+		assert_eq!(tree.selected_item().unwrap().path_str(), "c");
+		assert!(tree.move_by(true, 20));
+		assert_eq!(tree.selected_file().unwrap().path_str(), "z");
+		assert!(!tree.move_by(true, 20));
+		assert!(tree.move_by(false, 20));
+		assert_eq!(tree.selection(), Some(0));
+	}
+
+	#[test]
+	fn fold_uses_the_parent_row_and_stops_before_siblings() {
+		let mut tree =
+			files(&["./a/b/c/one", "./a/d/two", "./other/file"]);
+		assert!(tree.select_file(Path::new("./a/b/c/one")));
+		assert!(!tree.fold(Fold::Open));
+		assert!(tree.selected_file().is_some());
+		assert!(tree.fold(Fold::Toggle));
+		assert_eq!(tree.selected_item().unwrap().path_str(), "b/c");
+		assert!(!tree.fold(Fold::Close));
+		assert!(tree.move_selection(MoveSelection::Left));
+		assert!(tree.fold(Fold::Close));
+		assert!(tree.fold(Fold::Open));
+		assert_eq!(
+			visible(&tree),
+			[
+				".",
+				"./a",
+				"./a/b/c",
+				"./a/d",
+				"./a/d/two",
+				"./other",
+				"./other/file"
+			]
+		);
+
+		assert!(tree.fold(Fold::Close));
+		assert!(tree.fold(Fold::CloseRecursive));
+		assert!(!tree.fold(Fold::CloseRecursive));
+		assert!(tree.fold(Fold::Open));
+		assert_eq!(
+			visible(&tree),
+			[
+				".",
+				"./a",
+				"./a/b/c",
+				"./a/d",
+				"./other",
+				"./other/file"
+			]
+		);
+		assert!(tree.fold(Fold::OpenRecursive));
+		assert_eq!(tree.visual_selection().unwrap().count, 8);
+		assert!(!tree.fold(Fold::OpenRecursive));
+	}
+
+	#[test]
+	fn close_all_keeps_a_single_child_root_and_the_cursor_visible() {
+		let mut tree = files(&["./dir/chain/sub/a", "./dir/chain/b"]);
+		assert!(tree.select_file(Path::new("./dir/chain/sub/a")));
+		assert!(tree.fold(Fold::CloseAll));
+		assert_eq!(visible(&tree), [".", "./dir/chain"]);
+		assert_eq!(tree.selection(), Some(1));
+		let visual = tree.visual_selection().unwrap();
+		assert_eq!((visual.index, visual.count), (1, 2));
+		assert!(!tree.fold(Fold::CloseAll));
+		assert!(tree.fold(Fold::Open));
+		assert_eq!(tree.visual_selection().unwrap().count, 4);
+		assert!(tree.fold(Fold::OpenAll));
+		assert_eq!(tree.visual_selection().unwrap().count, 5);
+		assert!(!tree.fold(Fold::OpenAll));
+
+		assert!(tree.move_selection(MoveSelection::Top));
+		assert!(tree.fold(Fold::Close));
+		assert!(tree.fold(Fold::CloseAll));
+		assert_eq!(visible(&tree), [".", "./dir/chain"]);
+	}
+
+	#[test]
+	fn selecting_a_hidden_file_restores_only_open_siblings() {
+		let mut tree = files(&["./a/b/file", "./c/d", "./z"]);
+		assert!(tree.move_selection(MoveSelection::Down));
+		assert!(tree.fold(Fold::Close));
+		assert!(tree.move_selection(MoveSelection::Top));
+		assert!(tree.fold(Fold::Close));
+		assert!(tree.select_file(Path::new("./z")));
+		assert_eq!(
+			visible(&tree),
+			[".", "./a/b", "./c", "./c/d", "./z"]
+		);
+		let visual = tree.visual_selection().unwrap();
+		assert_eq!((visual.index, visual.count), (4, 5));
+	}
+
+	#[test]
+	fn rootless_tree_folds_only_real_directories() {
+		let mut tree = files(&["a/b", "c/d", "e"]);
+		assert!(tree.select_file(Path::new("e")));
+		assert!(!tree.fold(Fold::Toggle));
+		assert!(tree.fold(Fold::CloseAll));
+		assert_eq!(visible(&tree), ["a", "c", "e"]);
+		assert_eq!(tree.selected_file().unwrap().path_str(), "e");
+		assert!(tree.select_file(Path::new("a/b")));
+		assert_eq!(visible(&tree), ["a", "a/b", "c", "e"]);
+		assert!(tree.fold(Fold::OpenAll));
+		let mut empty = FileTree::default();
+		assert!(!empty.move_by(true, 1));
+		assert!(!empty.fold(Fold::CloseAll));
+	}
 
 	#[test]
 	fn test_selection() {
@@ -369,7 +467,7 @@ mod test {
 		let mut tree =
 			FileTree::new(&items, &BTreeSet::new()).unwrap();
 
-		tree.items.collapse(1, false);
+		tree.items.fold(1, Fold::Close);
 		tree.selection = Some(1);
 
 		assert!(tree.move_selection(MoveSelection::Down));
@@ -445,8 +543,8 @@ mod test {
 		let mut tree =
 			FileTree::new(&items, &BTreeSet::new()).unwrap();
 
-		tree.items.collapse(1, false);
-		tree.items.collapse(0, false);
+		tree.items.fold(1, Fold::Close);
+		tree.items.fold(0, Fold::Close);
 		tree.selection = Some(0);
 
 		assert!(tree.move_selection(MoveSelection::Right));
@@ -481,6 +579,27 @@ mod test {
 
 		assert!(tree.move_selection(MoveSelection::Top));
 		assert_eq!(tree.selection, Some(0));
+	}
+
+	#[test]
+	fn viewport_uses_visible_offsets_and_never_returns_an_extra_item()
+	{
+		let items = ["a/b", "a/c", "q", "r", "s"].map(Path::new);
+		let mut tree =
+			FileTree::new(&items, &BTreeSet::new()).unwrap();
+		tree.fold(Fold::Close);
+		assert_eq!(
+			tree.iterate(1, 2)
+				.map(|(item, _)| item.info().full_path())
+				.collect::<Vec<_>>(),
+			[Path::new("q"), Path::new("r")]
+		);
+		assert_eq!(tree.iterate(4, 1).count(), 0);
+		assert_eq!(tree.iterate(0, 0).count(), 0);
+		assert!(tree.select_file(Path::new("a/c")));
+		let mut page = tree.iterate(2, 1);
+		assert!(page.next().unwrap().1);
+		assert!(page.next().is_none());
 	}
 
 	#[test]

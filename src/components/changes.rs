@@ -6,7 +6,7 @@ use super::{
 use crate::{
 	app::Environment,
 	components::{CommandInfo, Component, EventState},
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	options::SharedOptions,
 	queue::{Action, InternalEvent, NeedsUpdate, Queue, ResetItem},
 	strings, try_or_popup,
@@ -191,6 +191,14 @@ impl DrawableComponent for ChangesComponent {
 }
 
 impl Component for ChangesComponent {
+	fn key_scope(&self) -> KeyScope {
+		self.files.key_scope()
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		self.files.navigate(action)
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,

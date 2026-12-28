@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
 	app::Environment,
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	options::SharedOptions,
 	popups::{BlameFileOpen, CopyPathPopup, FileRevOpen},
 	queue::{InternalEvent, Queue, StackablePopupOpen},
@@ -506,6 +506,37 @@ impl DrawableComponent for RevisionFilesComponent {
 }
 
 impl Component for RevisionFilesComponent {
+	fn key_scope(&self) -> KeyScope {
+		if self.copy_path_popup.is_visible() {
+			KeyScope::Blocked
+		} else if matches!(self.focus, Focus::Tree) {
+			KeyScope::Tree
+		} else {
+			KeyScope::Document
+		}
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		if matches!(self.focus, Focus::File) {
+			return self.current_file.navigate(action);
+		}
+		let old = self.tree.selection();
+		if let Some(fold) = action.fold() {
+			self.tree.fold(fold);
+		} else if let Some(visual) = self.tree.visual_selection() {
+			self.scroll.navigate(action, visual.index, visual.count);
+			if let Some((down, rows)) = action
+				.page(self.tree.window_height.get().unwrap_or(0))
+			{
+				self.tree.move_by(down, rows);
+			}
+		}
+		if old != self.tree.selection() {
+			self.selection_changed();
+		}
+		Ok(())
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,

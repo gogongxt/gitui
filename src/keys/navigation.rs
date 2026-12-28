@@ -1,4 +1,5 @@
 use super::key_list::{GituiKeyEvent, KeysList};
+use filetreelist::Fold;
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -16,6 +17,15 @@ pub enum Navigation {
 	ViewBottom,
 	NextHunk,
 	PreviousHunk,
+	NextFile,
+	PreviousFile,
+	FoldToggle,
+	FoldOpen,
+	FoldClose,
+	FoldOpenRecursive,
+	FoldCloseRecursive,
+	FoldOpenAll,
+	FoldCloseAll,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +33,7 @@ pub enum KeyScope {
 	Blocked,
 	List,
 	Log,
+	Tree,
 	Document,
 	Diff,
 	SingleFileDiff,
@@ -39,6 +50,15 @@ impl Navigation {
 			("zb", Self::ViewBottom),
 			("]c", Self::NextHunk),
 			("[c", Self::PreviousHunk),
+			("]f", Self::NextFile),
+			("[f", Self::PreviousFile),
+			("za", Self::FoldToggle),
+			("zo", Self::FoldOpen),
+			("zc", Self::FoldClose),
+			("zO", Self::FoldOpenRecursive),
+			("zC", Self::FoldCloseRecursive),
+			("zR", Self::FoldOpenAll),
+			("zM", Self::FoldCloseAll),
 		]
 		.into_iter()
 		.map(|(keys, action)| (keys.to_owned(), action))
@@ -57,6 +77,9 @@ impl Navigation {
 				scope,
 				KeyScope::Diff | KeyScope::SingleFileDiff
 			),
+			Self::NextFile | Self::PreviousFile => {
+				matches!(scope, KeyScope::Diff)
+			}
 			Self::ViewTop | Self::ViewCenter | Self::ViewBottom => {
 				!matches!(scope, KeyScope::Document)
 			}
@@ -66,6 +89,13 @@ impl Navigation {
 			| Self::PageDown
 			| Self::HalfPageUp
 			| Self::HalfPageDown => true,
+			Self::FoldToggle
+			| Self::FoldOpen
+			| Self::FoldClose
+			| Self::FoldOpenRecursive
+			| Self::FoldCloseRecursive
+			| Self::FoldOpenAll
+			| Self::FoldCloseAll => matches!(scope, KeyScope::Tree),
 		}
 	}
 
@@ -82,6 +112,19 @@ impl Navigation {
 		})
 	}
 
+	pub const fn fold(self) -> Option<Fold> {
+		Some(match self {
+			Self::FoldToggle => Fold::Toggle,
+			Self::FoldOpen => Fold::Open,
+			Self::FoldClose => Fold::Close,
+			Self::FoldOpenRecursive => Fold::OpenRecursive,
+			Self::FoldCloseRecursive => Fold::CloseRecursive,
+			Self::FoldOpenAll => Fold::OpenAll,
+			Self::FoldCloseAll => Fold::CloseAll,
+			_ => return None,
+		})
+	}
+
 	pub fn page(self, height: usize) -> Option<(bool, usize)> {
 		let rows = match self {
 			Self::PageUp | Self::PageDown => height,
@@ -92,6 +135,14 @@ impl Navigation {
 			matches!(self, Self::PageDown | Self::HalfPageDown),
 			rows.max(1),
 		))
+	}
+
+	pub const fn file_direction(self) -> Option<bool> {
+		match self {
+			Self::PreviousFile => Some(false),
+			Self::NextFile => Some(true),
+			_ => None,
+		}
 	}
 
 	pub fn page_offset(self, row: usize, height: usize) -> usize {

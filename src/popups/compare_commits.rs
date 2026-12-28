@@ -80,7 +80,7 @@ impl Component for CompareCommitsPopup {
 	}
 
 	fn navigate(&mut self, action: Navigation) -> Result<()> {
-		if self.diff.focused() {
+		if self.diff.focused() && action.file_direction().is_none() {
 			self.diff.navigate(action)
 		} else {
 			self.details.navigate(action)

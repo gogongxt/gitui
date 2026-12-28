@@ -8,7 +8,7 @@ use super::{
 use crate::{
 	app::Environment,
 	components::{CommandInfo, Component, EventState},
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	popups::{BlameFileOpen, CopyPathPopup, FileRevOpen},
 	queue::{InternalEvent, NeedsUpdate, Queue, StackablePopupOpen},
 	strings::{self, order},
@@ -21,8 +21,8 @@ use asyncgit::{
 	StatusItem, StatusItemType,
 };
 use crossterm::event::Event;
+use itertools::Itertools;
 use ratatui::{layout::Rect, text::Span, Frame};
-use std::fmt::Write;
 use std::{borrow::Cow, cell::Cell, path::Path};
 use unicode_width::UnicodeWidthStr;
 
@@ -110,38 +110,8 @@ impl StatusTreeComponent {
 	/// Returns the full path of the selected item, including any
 	/// folders folded up into it (e.g. "abc/def" instead of just "abc")
 	pub fn selection_folded_path(&self) -> Option<String> {
-		let item = self.tree.selected_item()?;
-		let mut path = item.info.full_path.clone();
-
-		if matches!(item.kind, FileTreeItemKind::File(_)) {
-			return Some(path);
-		}
-
-		let selection_idx = self.tree.selection?;
-		let tree_items = self.tree.tree.items();
-		let mut idx = selection_idx;
-
-		while idx < tree_items.len().saturating_sub(1)
-			&& tree_items[idx].info.indent
-				< tree_items[idx + 1].info.indent
-		{
-			idx += 1;
-
-			// don't fold files up
-			if let FileTreeItemKind::File(_) = &tree_items[idx].kind {
-				break;
-			}
-
-			// don't fold up if more than one folder in folder
-			if self.tree.tree.multiple_items_at_path(idx) {
-				break;
-			}
-
-			write!(path, "/{}", tree_items[idx].info.path)
-				.expect("writing to String cannot fail");
-		}
-
-		Some(path)
+		let end = self.tree.row_end(self.tree.selection?);
+		Some(self.tree.tree[end].info.full_path.clone())
 	}
 
 	///
@@ -209,34 +179,16 @@ impl StatusTreeComponent {
 		}
 	}
 
-	fn item_to_text<'b>(
-		string: &str,
-		indent: usize,
-		visible: bool,
-		file_item_kind: &FileTreeItemKind,
-		width: u16,
-		selected: bool,
-		theme: &'b SharedTheme,
-	) -> Option<Span<'b>> {
-		let indent_str = if indent == 0 {
-			String::new()
-		} else {
-			format!("{:w$}", " ", w = indent * 2)
-		};
-
-		if !visible {
-			return None;
-		}
-
-		match file_item_kind {
+	fn item_to_text(&self, index: usize, width: u16) -> Span<'_> {
+		let item = &self.tree.tree[index];
+		let selected =
+			self.show_selection && self.tree.selection == Some(index);
+		let indent_str = "  ".repeat(usize::from(item.info.indent));
+		match &item.kind {
 			FileTreeItemKind::File(status_item) => {
 				let status_char =
 					Self::item_status_char(status_item.status);
-				let file = Path::new(&status_item.path)
-					.file_name()
-					.and_then(std::ffi::OsStr::to_str)
-					.expect("invalid path.");
-
+				let file = &item.info.path;
 				let txt = if selected {
 					format!(
 						"{} {}{:w$}",
@@ -249,13 +201,16 @@ impl StatusTreeComponent {
 					format!("{status_char} {indent_str}{file}")
 				};
 
-				Some(Span::styled(
-					Cow::from(txt),
-					theme.item(status_item.status, selected),
-				))
+				Span::styled(
+					txt,
+					self.theme.item(status_item.status, selected),
+				)
 			}
 
 			FileTreeItemKind::Path(path_collapsed) => {
+				let string = (index..=self.tree.row_end(index))
+					.map(|i| self.tree.tree[i].info.path.as_str())
+					.join("/");
 				let collapse_char =
 					if path_collapsed.0 { '▸' } else { '▾' };
 
@@ -271,89 +226,9 @@ impl StatusTreeComponent {
 					format!("  {indent_str}{collapse_char}{string}")
 				};
 
-				Some(Span::styled(
-					Cow::from(txt),
-					theme.text(true, selected),
-				))
+				Span::styled(txt, self.theme.text(true, selected))
 			}
 		}
-	}
-
-	/// Returns a `Vec<TextDrawInfo>` which is used to draw the `FileTreeComponent` correctly,
-	/// allowing folders to be folded up if they are alone in their directory
-	fn build_vec_text_draw_info_for_drawing(
-		&self,
-	) -> (Vec<TextDrawInfo<'_>>, usize, usize) {
-		let mut should_skip_over: usize = 0;
-		let mut selection_offset: usize = 0;
-		let mut selection_offset_visible: usize = 0;
-		let mut vec_draw_text_info: Vec<TextDrawInfo> = vec![];
-		let tree_items = self.tree.tree.items();
-
-		for (index, item) in tree_items.iter().enumerate() {
-			if should_skip_over > 0 {
-				should_skip_over -= 1;
-				continue;
-			}
-
-			let index_above_select =
-				index < self.tree.selection.unwrap_or(0);
-
-			if !item.info.visible && index_above_select {
-				selection_offset_visible += 1;
-			}
-
-			vec_draw_text_info.push(TextDrawInfo {
-				name: item.info.path.clone(),
-				indent: item.info.indent,
-				visible: item.info.visible,
-				item_kind: &item.kind,
-			});
-
-			let mut idx_temp = index;
-
-			while idx_temp < tree_items.len().saturating_sub(2)
-				&& tree_items[idx_temp].info.indent
-					< tree_items[idx_temp + 1].info.indent
-			{
-				// fold up the folder/file
-				idx_temp += 1;
-				should_skip_over += 1;
-
-				// don't fold files up
-				if let FileTreeItemKind::File(_) =
-					&tree_items[idx_temp].kind
-				{
-					should_skip_over -= 1;
-					break;
-				}
-				// don't fold up if more than one folder in folder
-				else if self
-					.tree
-					.tree
-					.multiple_items_at_path(idx_temp)
-				{
-					should_skip_over -= 1;
-					break;
-				}
-
-				// There is only one item at this level (i.e only one folder in the folder),
-				// so do fold up
-
-				let vec_draw_text_info_len = vec_draw_text_info.len();
-				vec_draw_text_info[vec_draw_text_info_len - 1]
-					.name += &(String::from("/")
-					+ &tree_items[idx_temp].info.path);
-				if index_above_select {
-					selection_offset += 1;
-				}
-			}
-		}
-		(
-			vec_draw_text_info,
-			selection_offset,
-			selection_offset_visible,
-		)
 	}
 
 	fn open_copy_path_popup(&mut self) {
@@ -417,14 +292,6 @@ impl StatusTreeComponent {
 	}
 }
 
-/// Used for drawing the `FileTreeComponent`
-struct TextDrawInfo<'a> {
-	name: String,
-	indent: u8,
-	visible: bool,
-	item_kind: &'a FileTreeItemKind,
-}
-
 impl DrawableComponent for StatusTreeComponent {
 	fn draw(&self, f: &mut Frame, r: Rect) -> Result<()> {
 		if !self.is_visible() {
@@ -446,46 +313,21 @@ impl DrawableComponent for StatusTreeComponent {
 				&self.theme,
 			);
 		} else {
-			let (
-				vec_draw_text_info,
-				selection_offset,
-				selection_offset_visible,
-			) = self.build_vec_text_draw_info_for_drawing();
-
-			let select = self
-				.tree
-				.selection
-				.map(|idx| idx.saturating_sub(selection_offset))
-				.unwrap_or_default();
-			let tree_height = r.height.saturating_sub(2) as usize;
+			let tree_height = usize::from(r.height.saturating_sub(2));
 			self.tree.window_height.set(Some(tree_height));
-
-			self.scroll_top.set(ui::calc_scroll_top(
+			let rows = self.tree.visible_rows();
+			let visible_count = rows.len();
+			let top = ui::calc_scroll_top(
 				self.scroll_top.get(),
 				tree_height,
-				select.saturating_sub(selection_offset_visible),
-			));
-
-			let visible_count = vec_draw_text_info
+				self.tree.selected_row(),
+			)
+			.min(visible_count.saturating_sub(tree_height));
+			self.scroll_top.set(top);
+			let items = rows[top..]
 				.iter()
-				.filter(|info| info.visible)
-				.count();
-
-			let items = vec_draw_text_info
-				.iter()
-				.enumerate()
-				.filter_map(|(index, draw_text_info)| {
-					Self::item_to_text(
-						&draw_text_info.name,
-						draw_text_info.indent as usize,
-						draw_text_info.visible,
-						draw_text_info.item_kind,
-						r.width,
-						self.show_selection && select == index,
-						&self.theme,
-					)
-				})
-				.skip(self.scroll_top.get());
+				.take(tree_height)
+				.map(|&i| self.item_to_text(i, r.width));
 
 			let title = self
 				.title_with_stats
@@ -520,6 +362,39 @@ impl DrawableComponent for StatusTreeComponent {
 }
 
 impl Component for StatusTreeComponent {
+	fn key_scope(&self) -> KeyScope {
+		if self.copy_path_popup.is_visible() {
+			KeyScope::Blocked
+		} else {
+			KeyScope::Tree
+		}
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		let old = self.tree.selection;
+		let height = self.tree.window_height.get().unwrap_or(0);
+		if let Some(fold) = action.fold() {
+			self.tree.fold(fold);
+		} else if let Some(down) = action.file_direction() {
+			self.tree.move_file(down);
+		} else {
+			let (_, top) = action.scroll(
+				self.tree.selected_row(),
+				self.scroll_top.get(),
+				height,
+				self.tree.visible_rows().len(),
+			);
+			self.scroll_top.set(top);
+			if let Some((down, rows)) = action.page(height) {
+				self.tree.move_by(down, rows);
+			}
+		}
+		if self.tree.selection != old {
+			self.queue.push(InternalEvent::Update(NeedsUpdate::DIFF));
+		}
+		Ok(())
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,
@@ -723,6 +598,44 @@ mod tests {
 				status: StatusItemType::Modified,
 			})
 			.collect::<Vec<_>>()
+	}
+
+	#[test]
+	fn paging_and_folds_share_the_drawn_rows() -> Result<()> {
+		let env = Environment::test_env();
+		let mut view = StatusTreeComponent::new(&env, "Files", true);
+		view.show()?;
+		view.update(&string_vec_to_status(&[
+			"a/b/one", "a/b/two", "c", "d", "e", "f", "g", "h",
+		]))?;
+		assert_eq!(
+			view.selection_folded_path().as_deref(),
+			Some("a/b")
+		);
+		view.navigate(Navigation::FoldClose)?;
+		assert!(env.queue.pop().is_none());
+		let mut terminal = ratatui::Terminal::new(
+			ratatui::backend::TestBackend::new(40, 6),
+		)?;
+		terminal
+			.draw(|frame| view.draw(frame, frame.area()).unwrap())?;
+		let screen = terminal.backend().to_string();
+		assert!(screen.contains("▸a/b") && !screen.contains("one"));
+		view.navigate(Navigation::HalfPageDown)?;
+		assert_eq!(view.selection_file().unwrap().path, "d");
+		assert!(matches!(
+			env.queue.pop(),
+			Some(InternalEvent::Update(flags)) if flags.contains(NeedsUpdate::DIFF)
+		));
+		assert_eq!(view.scroll_top.get(), 2);
+		view.navigate(Navigation::ViewCenter)?;
+		assert_eq!(view.scroll_top.get(), 0);
+		assert!(env.queue.pop().is_none());
+		view.focus(false);
+		view.navigate(Navigation::PreviousFile)?;
+		assert_eq!(view.selection_file().unwrap().path, "c");
+		assert!(!view.focused());
+		Ok(())
 	}
 
 	#[test]

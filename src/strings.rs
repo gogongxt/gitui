@@ -21,6 +21,15 @@ const fn navigation_label(action: Navigation) -> &'static str {
 		Navigation::ViewBottom => "Align bottom",
 		Navigation::NextHunk => "Next hunk",
 		Navigation::PreviousHunk => "Prev hunk",
+		Navigation::NextFile => "Next file",
+		Navigation::PreviousFile => "Prev file",
+		Navigation::FoldToggle => "Toggle fold",
+		Navigation::FoldOpen => "Open",
+		Navigation::FoldClose => "Close",
+		Navigation::FoldOpenRecursive => "Open subtree",
+		Navigation::FoldCloseRecursive => "Close subtree",
+		Navigation::FoldOpenAll => "Open all",
+		Navigation::FoldCloseAll => "Close all",
 	}
 }
 
@@ -652,6 +661,10 @@ pub mod commands {
 			Navigation::LogJumpHead | Navigation::LogToggleGraph => {
 				("navigate Log", CMD_GROUP_LOG)
 			}
+			Navigation::NextFile | Navigation::PreviousFile => (
+				"switch files without leaving the diff",
+				CMD_GROUP_DIFF,
+			),
 			Navigation::NextHunk | Navigation::PreviousHunk => {
 				("jump between hunks of this file", CMD_GROUP_DIFF)
 			}
@@ -660,6 +673,10 @@ pub mod commands {
 			| Navigation::ViewBottom => (
 				"align the selected row without moving it",
 				"-- Navigation --",
+			),
+			_ if action.fold().is_some() => (
+				"fold directories in the focused tree",
+				"-- File trees --",
 			),
 			_ => ("move within the focused view", "-- Navigation --"),
 		};

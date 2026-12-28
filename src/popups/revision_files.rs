@@ -4,7 +4,7 @@ use crate::components::{
 };
 use crate::{
 	app::Environment,
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	queue::{InternalEvent, Queue, StackablePopupOpen},
 	strings::{self},
 	AsyncNotification,
@@ -99,6 +99,14 @@ impl DrawableComponent for RevisionFilesPopup {
 }
 
 impl Component for RevisionFilesPopup {
+	fn key_scope(&self) -> KeyScope {
+		self.files.key_scope()
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		self.files.navigate(action)
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,

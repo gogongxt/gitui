@@ -3,6 +3,7 @@ use super::filetree::{
 };
 use anyhow::Result;
 use asyncgit::StatusItem;
+use filetreelist::Fold;
 use std::{cell::Cell, cmp, collections::BTreeSet};
 
 //TODO: use new `filetreelist` crate
@@ -13,9 +14,10 @@ pub struct StatusTree {
 	pub tree: FileTreeItems,
 	pub selection: Option<usize>,
 
-	// some folders may be folded up, this allows jumping
-	// over folders which are folded into their parent
-	pub available_selections: Vec<usize>,
+	// A compressed directory chain occupies one row. Closed subtrees
+	// stay in `available_selections` for recursive fold operations.
+	available_selections: Vec<usize>,
+	visible_rows: Vec<usize>,
 
 	pub window_height: Cell<Option<usize>>,
 }
@@ -31,17 +33,6 @@ pub enum MoveSelection {
 	End,
 	PageDown,
 	PageUp,
-}
-
-#[derive(Copy, Clone, Debug)]
-struct SelectionChange {
-	new_index: usize,
-	changes: bool,
-}
-impl SelectionChange {
-	const fn new(new_index: usize, changes: bool) -> Self {
-		Self { new_index, changes }
-	}
 }
 
 impl StatusTree {
@@ -61,8 +52,8 @@ impl StatusTree {
 			},
 		);
 
-		self.update_visibility(None, 0, true);
 		self.available_selections = self.setup_available_selections();
+		self.update_visibility(None);
 
 		//NOTE: now that visibility is set we can make sure selection is visible
 		if let Some(idx) = self.selection {
@@ -76,91 +67,157 @@ impl StatusTree {
 	/// some folders may be folded up into their parent
 	///
 	/// It should be impossible to select a folder which has been folded into its parent
-	fn setup_available_selections(&self) -> Vec<usize> {
-		// use the same algorithm as in filetree build_vec_text_for_drawing function
-		let mut should_skip_over: usize = 0;
-		let mut vec_available_selections: Vec<usize> = vec![];
-		let tree_items = self.tree.items();
-		for index in 0..tree_items.len() {
-			if should_skip_over > 0 {
-				should_skip_over -= 1;
-				continue;
-			}
-			let mut idx_temp = index;
-			vec_available_selections.push(index);
-
-			while idx_temp < tree_items.len().saturating_sub(2)
-				&& tree_items[idx_temp].info.indent
-					< tree_items[idx_temp + 1].info.indent
+	fn setup_available_selections(&mut self) -> Vec<usize> {
+		let mut rows = Vec::new();
+		let mut index = 0;
+		while index < self.tree.len() {
+			let first = index;
+			rows.push(first);
+			while index < self.tree.len().saturating_sub(2)
+				&& self.tree[index].info.indent
+					< self.tree[index + 1].info.indent
 			{
-				// fold up the folder/file
-				idx_temp += 1;
-				should_skip_over += 1;
-
-				// don't fold files up
-				if let FileTreeItemKind::File(_) =
-					&tree_items[idx_temp].kind
-				{
-					should_skip_over -= 1;
+				let FileTreeItemKind::Path(collapsed) =
+					self.tree[index + 1].kind
+				else {
+					break;
+				};
+				if self.tree.multiple_items_at_path(index + 1) {
 					break;
 				}
-
-				// don't fold up if more than one folder in folder
-				if self.tree.multiple_items_at_path(idx_temp) {
-					should_skip_over -= 1;
-					break;
+				index += 1;
+				// A refresh can merge a previously closed directory into
+				// this row. Only the row's first directory owns its fold.
+				if collapsed.0 {
+					self.tree[first].kind =
+						FileTreeItemKind::Path(collapsed);
+					self.tree[index].kind =
+						FileTreeItemKind::Path(PathCollapsed(false));
 				}
 			}
+			index += 1;
 		}
-		vec_available_selections
+		rows
 	}
 
-	fn find_visible_idx(&self, mut idx: usize) -> usize {
-		while idx > 0 {
-			if self.is_visible_index(idx) {
-				break;
-			}
+	pub fn visible_rows(&self) -> &[usize] {
+		&self.visible_rows
+	}
 
-			idx -= 1;
-		}
+	pub fn selected_row(&self) -> usize {
+		let selection = self.selection.unwrap_or(0);
+		self.visible_rows.partition_point(|&i| i < selection)
+	}
 
-		idx
+	pub fn row_end(&self, index: usize) -> usize {
+		let next = self
+			.available_selections
+			.partition_point(|&i| i <= index);
+		self.available_selections
+			.get(next)
+			.copied()
+			.unwrap_or(self.tree.len())
+			.saturating_sub(1)
+	}
+
+	fn find_visible_idx(&self, idx: usize) -> usize {
+		let end = self.visible_rows.partition_point(|&i| i <= idx);
+		self.visible_rows[..end].last().copied().unwrap_or(0)
 	}
 
 	///
 	pub fn move_selection(&mut self, dir: MoveSelection) -> bool {
-		self.selection.is_some_and(|selection| {
-			let selection_change = match dir {
-				MoveSelection::Up => {
-					self.selection_updown(selection, true)
+		let Some(current) = self.selection else {
+			return false;
+		};
+		let next = match dir {
+			MoveSelection::Up | MoveSelection::Down => {
+				return self
+					.move_by(matches!(dir, MoveSelection::Down), 1);
+			}
+			MoveSelection::Left => {
+				if matches!(
+					self.tree[current].kind,
+					FileTreeItemKind::Path(PathCollapsed(false))
+				) {
+					return self.fold(Fold::Close);
 				}
-				MoveSelection::Down => {
-					self.selection_updown(selection, false)
-				}
-				MoveSelection::Left => self.selection_left(selection),
-				MoveSelection::Right => {
-					self.selection_right(selection)
-				}
-				MoveSelection::Home => SelectionChange::new(0, false),
-				MoveSelection::End => self.selection_end(),
-				MoveSelection::PageUp => self.selection_page_updown(
-					selection,
-					(0..=selection).rev(),
-				),
-				MoveSelection::PageDown => self
-					.selection_page_updown(
-						selection,
-						selection..(self.tree.len()),
-					),
-			};
+				self.find_visible_idx(
+					self.tree.find_parent_index(current),
+				)
+			}
+			MoveSelection::Right => {
+				return match self.tree[current].kind {
+					FileTreeItemKind::Path(PathCollapsed(true)) => {
+						self.fold(Fold::Open)
+					}
+					FileTreeItemKind::Path(PathCollapsed(false)) => {
+						self.move_by(true, 1)
+					}
+					FileTreeItemKind::File(_) => false,
+				};
+			}
+			MoveSelection::Home => 0,
+			MoveSelection::End => {
+				self.find_visible_idx(self.tree.len() - 1)
+			}
+			MoveSelection::PageUp | MoveSelection::PageDown => {
+				// Full-page navigation includes the current row.
+				let rows = self
+					.window_height
+					.get()
+					.unwrap_or(0)
+					.saturating_sub(1);
+				return self.move_by(
+					matches!(dir, MoveSelection::PageDown),
+					rows,
+				);
+			}
+		};
+		self.selection = Some(next);
+		next != current
+	}
 
-			let changed_index =
-				selection_change.new_index != selection;
+	/// Move by a number of visible directory and file rows.
+	pub fn move_by(&mut self, down: bool, rows: usize) -> bool {
+		let row = self.selected_row();
+		let next = if down {
+			row.saturating_add(rows)
+				.min(self.visible_rows.len().saturating_sub(1))
+		} else {
+			row.saturating_sub(rows)
+		};
+		if row == next {
+			return false;
+		}
+		self.selection = self.visible_rows.get(next).copied();
+		true
+	}
 
-			self.selection = Some(selection_change.new_index);
-
-			changed_index || selection_change.changes
-		})
+	/// Select the next or previous visible file without wrapping.
+	pub fn move_file(&mut self, down: bool) -> bool {
+		let row = self.selected_row();
+		let is_file = |&i: &usize| {
+			matches!(self.tree[i].kind, FileTreeItemKind::File(_))
+		};
+		let next = if down {
+			self.visible_rows
+				.iter()
+				.skip(row + 1)
+				.copied()
+				.find(is_file)
+		} else {
+			self.visible_rows[..row]
+				.iter()
+				.rev()
+				.copied()
+				.find(is_file)
+		};
+		if let Some(index) = next {
+			self.selection = Some(index);
+			return true;
+		}
+		false
 	}
 
 	///
@@ -206,253 +263,91 @@ impl StatusTree {
 		}
 	}
 
-	fn selection_updown(
-		&self,
-		current_index: usize,
-		up: bool,
-	) -> SelectionChange {
-		let mut current_index_in_available_selections;
-		let mut cur_index_find = current_index;
-		if self.available_selections.is_empty() {
-			// Go to top
-			current_index_in_available_selections = 0;
+	/// Fold a directory row, or the nearest visible parent of a file.
+	pub fn fold(&mut self, fold: Fold) -> bool {
+		let Some(selection) = self.selection else {
+			return false;
+		};
+		let target = if fold.is_all() {
+			0
+		} else if matches!(
+			self.tree[selection].kind,
+			FileTreeItemKind::Path(_)
+		) {
+			selection
+		} else if self.tree[selection].info.indent > 0 {
+			self.find_visible_idx(
+				self.tree.find_parent_index(selection),
+			)
 		} else {
-			loop {
-				if let Some(pos) = self
-					.available_selections
-					.iter()
-					.position(|i| *i == cur_index_find)
-				{
-					current_index_in_available_selections = pos;
-					break;
-				}
+			return false;
+		};
+		self.fold_at(target, fold)
+	}
 
-				// Find the closest to the index, usually this shouldn't happen
-				if current_index == 0 {
-					// This should never happen
-					current_index_in_available_selections = 0;
-					break;
-				}
-				cur_index_find -= 1;
-			}
-		}
-
-		let mut new_index;
-
-		loop {
-			// Use available_selections to go to the correct selection as
-			// some of the folders may be folded up
-			new_index = if up {
-				current_index_in_available_selections =
-					current_index_in_available_selections
-						.saturating_sub(1);
-				self.available_selections
-					[current_index_in_available_selections]
-			} else if current_index_in_available_selections
-				.saturating_add(1)
-				<= self.available_selections.len().saturating_sub(1)
+	fn fold_at(&mut self, target: usize, fold: Fold) -> bool {
+		let start = self
+			.available_selections
+			.partition_point(|&i| i < target);
+		let depth = self.tree[target].info.indent;
+		let mut changed = false;
+		// Include closed descendants, but never the extra directories
+		// compressed into a single row by the renderer.
+		for &index in &self.available_selections[start..] {
+			if !fold.is_all()
+				&& index != target
+				&& (!fold.is_recursive()
+					|| self.tree[index].info.indent <= depth)
 			{
-				current_index_in_available_selections =
-					current_index_in_available_selections
-						.saturating_add(1);
-				self.available_selections
-					[current_index_in_available_selections]
-			} else {
-				// can't move down anymore
-				new_index = current_index;
-				break;
-			};
-
-			if self.is_visible_index(new_index) {
 				break;
 			}
-		}
-		SelectionChange::new(new_index, false)
-	}
-
-	fn selection_end(&self) -> SelectionChange {
-		let items_max = self.tree.len().saturating_sub(1);
-
-		let mut new_index = items_max;
-
-		loop {
-			if self.is_visible_index(new_index) {
-				break;
-			}
-
-			if new_index == 0 {
-				break;
-			}
-
-			new_index = new_index.saturating_sub(1);
-			new_index = cmp::min(new_index, items_max);
-		}
-
-		SelectionChange::new(new_index, false)
-	}
-
-	fn selection_page_updown(
-		&self,
-		current_index: usize,
-		range: impl Iterator<Item = usize>,
-	) -> SelectionChange {
-		let page_size = self.window_height.get().unwrap_or(0);
-
-		let new_index = range
-			.filter(|index| {
-				self.available_selections.contains(index)
-					&& self.is_visible_index(*index)
-			})
-			.take(page_size)
-			.last()
-			.unwrap_or(current_index);
-
-		SelectionChange::new(new_index, false)
-	}
-
-	fn is_visible_index(&self, idx: usize) -> bool {
-		self.tree[idx].info.visible
-	}
-
-	fn selection_right(
-		&mut self,
-		current_selection: usize,
-	) -> SelectionChange {
-		let item_kind = self.tree[current_selection].kind.clone();
-		let item_path =
-			self.tree[current_selection].info.full_path.clone();
-
-		match item_kind {
-			FileTreeItemKind::Path(PathCollapsed(collapsed))
-				if collapsed =>
+			if let FileTreeItemKind::Path(PathCollapsed(closed)) =
+				&mut self.tree[index].kind
 			{
-				self.expand(&item_path, current_selection);
-				return SelectionChange::new(current_selection, true);
+				let next = fold.collapsed(*closed);
+				changed |= *closed != next;
+				*closed = next;
 			}
-			FileTreeItemKind::Path(PathCollapsed(collapsed))
-				if !collapsed =>
-			{
-				return self
-					.selection_updown(current_selection, false);
-			}
-			_ => (),
 		}
-
-		SelectionChange::new(current_selection, false)
+		if changed {
+			self.update_visibility(
+				(!fold.is_all()).then_some(target),
+			);
+			self.selection =
+				self.selection.map(|i| self.find_visible_idx(i));
+		}
+		changed
 	}
 
-	fn selection_left(
-		&mut self,
-		current_selection: usize,
-	) -> SelectionChange {
-		let item_kind = self.tree[current_selection].kind.clone();
-		let item_path =
-			self.tree[current_selection].info.full_path.clone();
-
-		if matches!(item_kind, FileTreeItemKind::File(_))
-			|| matches!(item_kind,FileTreeItemKind::Path(PathCollapsed(collapsed))
-        if collapsed)
-		{
-			let mut cur_parent =
-				self.tree.find_parent_index(current_selection);
-			while !self.available_selections.contains(&cur_parent)
-				&& cur_parent != 0
-			{
-				cur_parent = self.tree.find_parent_index(cur_parent);
-			}
-			SelectionChange::new(cur_parent, false)
-		} else if matches!(item_kind,  FileTreeItemKind::Path(PathCollapsed(collapsed))
-        if !collapsed)
-		{
-			self.collapse(&item_path, current_selection);
-			SelectionChange::new(current_selection, true)
-		} else {
-			SelectionChange::new(current_selection, false)
-		}
-	}
-
-	fn collapse(&mut self, path: &str, index: usize) {
-		if let FileTreeItemKind::Path(PathCollapsed(
-			ref mut collapsed,
-		)) = self.tree[index].kind
-		{
-			*collapsed = true;
-		}
-
-		let path = format!("{path}/");
-
-		for i in index + 1..self.tree.len() {
+	fn update_visibility(&mut self, root: Option<usize>) {
+		let start = root.unwrap_or(0);
+		let limit = root.map(|i| self.tree[i].info.indent);
+		let mut hidden_below = None;
+		for i in start..self.tree.len() {
 			let item = &mut self.tree[i];
-			let item_path = &item.info.full_path;
-			if item_path.starts_with(&path) {
-				item.info.visible = false;
-			} else {
-				return;
+			let indent = item.info.indent;
+			if i != start
+				&& limit.is_some_and(|depth| indent <= depth)
+			{
+				break;
+			}
+			item.info.visible =
+				hidden_below.is_none_or(|depth| indent <= depth);
+			if item.info.visible {
+				hidden_below = matches!(
+					item.kind,
+					FileTreeItemKind::Path(PathCollapsed(true))
+				)
+				.then_some(indent);
 			}
 		}
-	}
-
-	fn expand(&mut self, path: &str, current_index: usize) {
-		if let FileTreeItemKind::Path(PathCollapsed(
-			ref mut collapsed,
-		)) = self.tree[current_index].kind
-		{
-			*collapsed = false;
-		}
-
-		let path = format!("{path}/");
-
-		self.update_visibility(
-			Some(path.as_str()),
-			current_index + 1,
-			false,
+		self.visible_rows.clear();
+		self.visible_rows.extend(
+			self.available_selections
+				.iter()
+				.copied()
+				.filter(|&i| self.tree[i].info.visible),
 		);
-	}
-
-	fn update_visibility(
-		&mut self,
-		prefix: Option<&str>,
-		start_idx: usize,
-		set_defaults: bool,
-	) {
-		// if we are in any subpath that is collapsed we keep skipping over it
-		let mut inner_collapsed: Option<String> = None;
-
-		for i in start_idx..self.tree.len() {
-			if let Some(ref collapsed_path) = inner_collapsed {
-				let p: &String = &self.tree[i].info.full_path;
-				if p.starts_with(collapsed_path) {
-					if set_defaults {
-						self.tree[i].info.visible = false;
-					}
-					// we are still in a collapsed inner path
-					continue;
-				}
-				inner_collapsed = None;
-			}
-
-			let item_kind = self.tree[i].kind.clone();
-			let item_path = &self.tree[i].info.full_path;
-
-			if matches!(item_kind, FileTreeItemKind::Path(PathCollapsed(collapsed)) if collapsed)
-			{
-				// we encountered an inner path that is still collapsed
-				inner_collapsed = Some(format!("{item_path}/"));
-			}
-
-			if prefix
-				.is_none_or(|prefix| item_path.starts_with(prefix))
-			{
-				self.tree[i].info.visible = true;
-			} else {
-				// if we do not set defaults we can early out
-				if set_defaults {
-					self.tree[i].info.visible = false;
-				} else {
-					return;
-				}
-			}
-		}
 	}
 }
 
@@ -477,6 +372,130 @@ mod tests {
 			.iter()
 			.map(|e| e.info.visible)
 			.collect::<Vec<_>>()
+	}
+
+	fn status_tree(paths: &[&str]) -> StatusTree {
+		let mut tree = StatusTree::default();
+		tree.update(&string_vec_to_status(paths)).unwrap();
+		tree
+	}
+
+	#[test]
+	fn move_by_skips_hidden_and_combined_directories() {
+		let mut tree = status_tree(&[
+			"a/b/c/one",
+			"a/e/f/two",
+			"a/h/three",
+			"z",
+		]);
+		assert!(!tree.move_by(false, 1));
+		assert!(tree.move_by(true, 1));
+		assert!(tree.fold(Fold::Close));
+		assert_eq!(tree.visible_rows(), [0, 1, 4, 6, 7, 8, 9]);
+
+		assert!(tree.move_by(true, 2));
+		assert_eq!(tree.selection, Some(6));
+		assert!(tree.move_by(false, 2));
+		assert_eq!(tree.selection, Some(1));
+		tree.window_height.set(Some(5));
+		assert!(tree.move_selection(MoveSelection::PageDown));
+		assert_eq!(tree.selection, Some(8));
+		assert!(tree.move_selection(MoveSelection::PageUp));
+		assert_eq!(tree.selection, Some(1));
+
+		assert!(tree.move_by(true, 1));
+		assert_eq!(tree.selection, Some(4));
+		assert!(tree.move_by(true, 10));
+		assert_eq!(tree.selection, Some(9));
+		assert!(!tree.move_by(true, 10));
+		assert!(tree.move_by(false, 10));
+		assert_eq!(tree.selection, Some(0));
+	}
+
+	#[test]
+	fn move_file_skips_directories_and_closed_subtrees_without_wrapping(
+	) {
+		let mut tree =
+			status_tree(&["a/one", "b/c/two", "d/e/three", "z"]);
+		assert!(!tree.move_file(false));
+		assert!(tree.move_file(true));
+		assert_eq!(tree.selection, Some(1));
+		assert!(tree.move_selection(MoveSelection::Down));
+		assert!(tree.fold(Fold::Close));
+		assert!(tree.move_file(true));
+		assert_eq!(tree.selection, Some(7));
+		assert!(tree.move_file(false));
+		assert_eq!(tree.selection, Some(1));
+		assert!(!tree.move_file(false));
+		assert!(tree.move_selection(MoveSelection::End));
+		assert_eq!(tree.selection, Some(8));
+		assert!(!tree.move_file(true));
+		assert!(!tree.fold(Fold::Toggle));
+		assert_eq!(tree.selection, Some(8));
+	}
+
+	#[test]
+	fn fold_uses_compressed_rows_and_preserves_closed_children() {
+		let mut tree =
+			status_tree(&["a/b/c/one", "a/d/e/two", "f/g/h/three"]);
+		assert!(tree.move_file(true));
+		assert!(!tree.fold(Fold::Open));
+		assert_eq!(tree.selection, Some(3));
+		assert!(tree.fold(Fold::Toggle));
+		assert_eq!(tree.selection, Some(1));
+		assert!(!tree.fold(Fold::Close));
+		assert!(tree.move_selection(MoveSelection::Left));
+		assert!(tree.fold(Fold::Close));
+		assert!(tree.fold(Fold::Open));
+		assert_eq!(tree.visible_rows(), [0, 1, 4, 6, 7, 10]);
+
+		assert!(tree.fold(Fold::Close));
+		assert!(tree.fold(Fold::CloseRecursive));
+		assert!(!tree.fold(Fold::CloseRecursive));
+		assert_eq!(tree.visible_rows(), [0, 7, 10]);
+		assert!(tree.fold(Fold::Open));
+		assert_eq!(tree.visible_rows(), [0, 1, 4, 7, 10]);
+		assert!(tree.fold(Fold::OpenRecursive));
+		assert!(!tree.fold(Fold::OpenRecursive));
+		assert_eq!(tree.visible_rows(), [0, 1, 3, 4, 6, 7, 10]);
+	}
+
+	#[test]
+	fn close_all_keeps_selection_on_a_visible_ancestor() {
+		let mut tree =
+			status_tree(&["a/b/c/one", "a/d/e/two", "f/g/h/three"]);
+		assert!(tree.move_file(true));
+		assert!(tree.fold(Fold::CloseAll));
+		assert!(!tree.fold(Fold::CloseAll));
+		assert_eq!(tree.selection, Some(0));
+		assert_eq!(tree.visible_rows(), [0, 7]);
+		assert!(!tree.move_file(true));
+		assert!(tree.move_selection(MoveSelection::End));
+		assert_eq!(tree.selection, Some(7));
+		assert!(tree.fold(Fold::Open));
+		assert_eq!(tree.visible_rows(), [0, 7, 10]);
+		assert!(tree.fold(Fold::OpenAll));
+		assert!(!tree.fold(Fold::OpenAll));
+		assert_eq!(tree.selection, Some(7));
+		assert_eq!(tree.visible_rows(), [0, 1, 3, 4, 6, 7, 10]);
+	}
+
+	#[test]
+	fn refresh_merges_a_closed_child_into_the_selectable_row() {
+		let mut tree = status_tree(&["a/b/c/one", "a/two"]);
+		assert!(tree.move_selection(MoveSelection::Down));
+		assert!(tree.fold(Fold::Close));
+		tree.update(&string_vec_to_status(&["a/b/c/one"])).unwrap();
+		assert_eq!(tree.selection, Some(0));
+		assert_eq!(tree.visible_rows(), [0]);
+		assert!(tree.fold(Fold::Open));
+		assert!(tree.move_file(true));
+		assert_eq!(tree.selection, Some(3));
+
+		tree.update(&[]).unwrap();
+		assert!(!tree.fold(Fold::CloseAll));
+		assert!(!tree.move_by(true, 10));
+		assert!(!tree.move_file(false));
 	}
 
 	#[test]
@@ -524,7 +543,7 @@ mod tests {
 		let mut res = StatusTree::default();
 		res.update(&string_vec_to_status(&["a/b", "c"])).unwrap();
 
-		res.collapse("a/b", 0);
+		res.fold_at(0, Fold::Close);
 
 		res.selection = Some(2);
 
@@ -536,7 +555,7 @@ mod tests {
 				false, //
 			]
 		);
-		assert!(res.is_visible_index(res.selection.unwrap()));
+		assert!(res.tree[res.selection.unwrap()].info.visible);
 		assert_eq!(res.selection, Some(0));
 	}
 
@@ -576,7 +595,7 @@ mod tests {
 		]))
 		.unwrap();
 
-		res.collapse("a", 0);
+		res.fold_at(0, Fold::Close);
 
 		assert_eq!(
 			res.all_collapsed().iter().collect::<Vec<_>>(),
@@ -630,7 +649,7 @@ mod tests {
 		let mut res = StatusTree::default();
 		res.update(&items).unwrap();
 
-		res.collapse(&String::from("a/b"), 1);
+		res.fold_at(1, Fold::Close);
 
 		let visible = get_visible(&res);
 
@@ -644,7 +663,7 @@ mod tests {
 			]
 		);
 
-		res.expand(&String::from("a/b"), 1);
+		res.fold_at(1, Fold::Open);
 
 		let visible = get_visible(&res);
 
@@ -675,8 +694,8 @@ mod tests {
 		let mut res = StatusTree::default();
 		res.update(&items).unwrap();
 
-		res.collapse(&String::from("b"), 1);
-		res.collapse(&String::from("a"), 0);
+		res.fold_at(1, Fold::Close);
+		res.fold_at(0, Fold::Close);
 
 		assert_eq!(
 			get_visible(&res),
@@ -689,7 +708,7 @@ mod tests {
 			]
 		);
 
-		res.expand(&String::from("a"), 0);
+		res.fold_at(0, Fold::Open);
 
 		assert_eq!(
 			get_visible(&res),
@@ -718,7 +737,7 @@ mod tests {
 		let mut res = StatusTree::default();
 		res.update(&items).unwrap();
 
-		res.collapse(&String::from("a"), 0);
+		res.fold_at(0, Fold::Close);
 
 		let visible = get_visible(&res);
 
@@ -748,7 +767,7 @@ mod tests {
 		let mut res = StatusTree::default();
 		res.update(&items).unwrap();
 
-		res.collapse(&String::from("a/b"), 1);
+		res.fold_at(1, Fold::Close);
 
 		let visible = get_visible(&res);
 
@@ -762,7 +781,7 @@ mod tests {
 			]
 		);
 
-		res.collapse(&String::from("a"), 0);
+		res.fold_at(0, Fold::Close);
 
 		let visible = get_visible(&res);
 
@@ -776,7 +795,7 @@ mod tests {
 			]
 		);
 
-		res.expand(&String::from("a"), 0);
+		res.fold_at(0, Fold::Open);
 
 		let visible = get_visible(&res);
 
@@ -805,7 +824,7 @@ mod tests {
 
 		let mut res = StatusTree::default();
 		res.update(&items).unwrap();
-		res.collapse(&String::from("a/b"), 1);
+		res.fold_at(1, Fold::Close);
 		res.selection = Some(1);
 
 		assert!(res.move_selection(MoveSelection::Down));

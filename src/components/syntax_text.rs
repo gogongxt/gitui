@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
 	app::Environment,
-	keys::SharedKeyConfig,
+	keys::{KeyScope, Navigation, SharedKeyConfig},
 	string_utils::tabs_to_spaces,
 	strings,
 	ui::{
@@ -265,6 +265,20 @@ impl DrawableComponent for SyntaxTextComponent {
 }
 
 impl Component for SyntaxTextComponent {
+	fn key_scope(&self) -> KeyScope {
+		KeyScope::Document
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		let state = self.paragraph_state.get();
+		let next = action.page_offset(
+			usize::from(state.scroll().y),
+			usize::from(state.height().saturating_sub(2)),
+		);
+		self.set_scroll(u16::try_from(next).unwrap_or(u16::MAX));
+		Ok(())
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,

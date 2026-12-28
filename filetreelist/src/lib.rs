@@ -30,7 +30,6 @@ mod tree_iter;
 mod treeitems_iter;
 
 pub use crate::{
-	filetree::FileTree,
-	filetree::MoveSelection,
+	filetree::{FileTree, Fold, MoveSelection},
 	item::{FileTreeItem, TreeItemInfo},
 };

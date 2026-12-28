@@ -1,18 +1,18 @@
 use crate::{
-	error::Error,
-	item::{FileTreeItemKind, PathCollapsed},
-	FileTreeItem,
+	error::{Error, Result},
+	treeitems_iter::TreeItemsIterator,
+	FileTreeItem, Fold,
 };
-use crate::{error::Result, treeitems_iter::TreeItemsIterator};
 use std::{
 	collections::{BTreeSet, HashMap},
-	path::{Path, PathBuf},
+	path::Path,
 };
 
 ///
 #[derive(Default)]
 pub struct FileTreeItems {
 	pub tree_items: Vec<FileTreeItem>,
+	pub visible: Vec<usize>,
 	files: usize,
 }
 
@@ -25,11 +25,17 @@ impl FileTreeItems {
 		let (mut items, paths) = Self::create_items(list, collapsed)?;
 
 		Self::fold_paths(&mut items, &paths);
+		if !collapsed.is_empty() {
+			Self::update_visibility(&mut items);
+		}
 
-		Ok(Self {
+		let mut tree = Self {
 			tree_items: items,
 			files: list.len(),
-		})
+			visible: Vec::new(),
+		};
+		tree.index_visible();
+		Ok(tree)
 	}
 
 	fn create_items<'a>(
@@ -68,8 +74,18 @@ impl FileTreeItems {
 		self.files
 	}
 
-	/// iterates visible elements
-	pub const fn iterate(
+	// Keep absolute indices so drawing a page never walks preceding
+	// rows or the hidden descendants of closed directories.
+	fn index_visible(&mut self) {
+		self.visible.clear();
+		self.visible.extend(
+			(0..self.len())
+				.filter(|&i| self.tree_items[i].info().is_visible()),
+		);
+	}
+
+	/// `start` counts visible rows, not underlying items.
+	pub fn iterate(
 		&self,
 		start: usize,
 		max_amount: usize,
@@ -126,201 +142,92 @@ impl FileTreeItems {
 			.to_string())
 	}
 
-	pub fn collapse(&mut self, index: usize, recursive: bool) {
-		if self.tree_items[index].kind().is_path() {
-			self.tree_items[index].collapse_path();
+	fn subtree_mut(&mut self, index: usize) -> &mut [FileTreeItem] {
+		let items = &mut self.tree_items[index..];
+		let indent = items[0].info().indent();
+		let descendants = items[1..]
+			.iter()
+			.take_while(|item| item.info().indent() > indent)
+			.count();
+		&mut items[..=descendants]
+	}
 
-			let path = PathBuf::from(
-				self.tree_items[index].info().full_path_str(),
-			);
-
-			for i in index + 1..self.tree_items.len() {
-				let item = &mut self.tree_items[i];
-
-				if recursive && item.kind().is_path() {
+	pub fn fold(&mut self, index: usize, fold: Fold) -> bool {
+		let subtree = if fold.is_all() {
+			&mut self.tree_items[..]
+		} else {
+			self.subtree_mut(index)
+		};
+		let mut changed = false;
+		let targets = if fold.is_recursive() {
+			subtree.len()
+		} else {
+			1
+		};
+		for item in &mut subtree[..targets] {
+			if !item.kind().is_path() {
+				continue;
+			}
+			let current = item.kind().is_path_collapsed();
+			let close = fold.collapsed(current)
+				&& !(fold == Fold::CloseAll
+					&& item.info().full_path() == Path::new("."));
+			if close != current {
+				if close {
 					item.collapse_path();
-				}
-
-				let item_path =
-					Path::new(item.info().full_path_str());
-
-				if item_path.starts_with(&path) {
-					item.hide();
 				} else {
-					break;
+					item.expand_path();
 				}
+				changed = true;
 			}
 		}
-	}
-
-	pub fn expand(&mut self, index: usize, recursive: bool) {
-		if self.tree_items[index].kind().is_path() {
-			self.tree_items[index].expand_path();
-
-			let full_path = PathBuf::from(
-				self.tree_items[index].info().full_path_str(),
-			);
-
-			if recursive {
-				for i in index + 1..self.tree_items.len() {
-					let item = &mut self.tree_items[i];
-
-					if !Path::new(item.info().full_path_str())
-						.starts_with(&full_path)
-					{
-						break;
-					}
-
-					if item.kind().is_path()
-						&& item.kind().is_path_collapsed()
-					{
-						item.expand_path();
-					}
-				}
-			}
-
-			self.update_visibility(
-				Some(full_path).as_ref(),
-				index + 1,
-				false,
-			);
+		if changed {
+			Self::update_visibility(subtree);
+			self.index_visible();
 		}
+		changed
 	}
 
-	/// makes sure `index` is visible.
-	/// this expands all parents and shows all siblings
+	/// Open the ancestors of `index` without altering sibling folds.
 	pub fn show_element(&mut self, index: usize) -> Option<usize> {
-		Some(
-			self.show_element_upward(index)?
-				+ self.show_element_downward(index)?,
-		)
-	}
-
-	fn show_element_upward(&mut self, index: usize) -> Option<usize> {
-		let mut shown = 0_usize;
-
 		let item = self.tree_items.get(index)?;
-		let mut current_folder: (PathBuf, u8) = (
-			item.info().full_path().parent()?.to_path_buf(),
-			item.info().indent(),
-		);
-
-		let item_count = self.tree_items.len();
-		for item in self
-			.tree_items
-			.iter_mut()
-			.rev()
-			.skip(item_count - index - 1)
-		{
-			if item.info().indent() == current_folder.1 {
-				item.show();
-				shown += 1;
-			} else if item.info().indent() == current_folder.1 - 1 {
-				// this must be our parent
-
-				item.expand_path();
-
-				if item.info().is_visible() {
-					// early out if parent already visible
-					break;
+		if item.info().is_visible() {
+			return Some(0);
+		}
+		let mut depth = item.info().indent();
+		for i in (0..index).rev() {
+			let ancestor = &mut self.tree_items[i];
+			if ancestor.info().indent() < depth {
+				depth = ancestor.info().indent();
+				ancestor.expand_path();
+				if ancestor.info().is_visible() {
+					let shown =
+						Self::update_visibility(self.subtree_mut(i));
+					self.index_visible();
+					return Some(shown);
 				}
-
-				item.show();
-				shown += 1;
-
-				current_folder = (
-					item.info().full_path().parent()?.to_path_buf(),
-					item.info().indent(),
-				);
 			}
 		}
-
-		Some(shown)
+		None
 	}
 
-	fn show_element_downward(
-		&mut self,
-		index: usize,
-	) -> Option<usize> {
-		let mut shown = 0_usize;
-
-		let item = self.tree_items.get(index)?;
-		let mut current_folder: (PathBuf, u8) = (
-			item.info().full_path().parent()?.to_path_buf(),
-			item.info().indent(),
-		);
-
-		for item in self.tree_items.iter_mut().skip(index + 1) {
-			if item.info().indent() == current_folder.1 {
-				item.show();
-				shown += 1;
-			}
-			if item.info().indent() == current_folder.1 - 1 {
-				// this must be our parent
-
-				item.show();
-				shown += 1;
-
-				current_folder = (
-					item.info().full_path().parent()?.to_path_buf(),
-					item.info().indent(),
-				);
-			}
-		}
-
-		Some(shown)
-	}
-
-	fn update_visibility(
-		&mut self,
-		prefix: Option<&PathBuf>,
-		start_idx: usize,
-		set_defaults: bool,
-	) {
-		// if we are in any subpath that is collapsed we keep skipping over it
-		let mut inner_collapsed: Option<PathBuf> = None;
-
-		for i in start_idx..self.tree_items.len() {
-			if let Some(ref collapsed_path) = inner_collapsed {
-				let p = Path::new(
-					self.tree_items[i].info().full_path_str(),
-				);
-				if p.starts_with(collapsed_path) {
-					if set_defaults {
-						self.tree_items[i]
-							.info_mut()
-							.set_visible(false);
-					}
-					// we are still in a collapsed inner path
-					continue;
-				}
-				inner_collapsed = None;
-			}
-
-			let item_kind = self.tree_items[i].kind().clone();
-			let item_path =
-				Path::new(self.tree_items[i].info().full_path_str());
-
-			if matches!(item_kind, FileTreeItemKind::Path(PathCollapsed(collapsed)) if collapsed)
-			{
-				// we encountered an inner path that is still collapsed
-				inner_collapsed = Some(item_path.into());
-			}
-
-			if prefix
-				.as_ref()
-				.is_none_or(|prefix| item_path.starts_with(prefix))
-			{
-				self.tree_items[i].info_mut().set_visible(true);
+	/// Recompute visibility and return the number of newly shown rows.
+	fn update_visibility(items: &mut [FileTreeItem]) -> usize {
+		// A closed child cannot replace the outermost closed ancestor.
+		let mut hidden_below = None;
+		let mut shown = 0;
+		for item in items {
+			let indent = item.info().indent();
+			if hidden_below.is_some_and(|depth| indent > depth) {
+				item.hide();
 			} else {
-				// if we do not set defaults we can early out
-				if set_defaults {
-					self.tree_items[i].info_mut().set_visible(false);
-				} else {
-					return;
-				}
+				shown += usize::from(!item.info().is_visible());
+				item.show();
+				hidden_below =
+					item.kind().is_path_collapsed().then_some(indent);
 			}
 		}
+		shown
 	}
 
 	fn fold_paths(
@@ -331,47 +238,34 @@ impl FileTreeItems {
 
 		while i < items.len() {
 			let item = &items[i];
-			if item.kind().is_path() {
-				let children = paths
-					.get(&Path::new(item.info().full_path_str()));
-
-				if let Some(children) = children {
-					if *children == 1 {
-						if i + 1 >= items.len() {
-							return;
-						}
-
-						if items
-							.get(i + 1)
-							.is_some_and(|item| item.kind().is_path())
-						{
-							let next_item = items.remove(i + 1);
-							let item_mut = &mut items[i];
-							item_mut.fold(next_item);
-
-							let prefix = item_mut
-								.info()
-								.full_path_str()
-								.to_owned();
-
-							Self::unindent(items, &prefix, i + 1);
-							continue;
-						}
-					}
+			// Keep the synthetic root independently expandable.
+			if item.kind().is_path()
+				&& item.info().full_path() != Path::new(".")
+				&& paths.get(item.info().full_path()) == Some(&1)
+				&& items
+					.get(i + 1)
+					.is_some_and(|next| next.kind().is_path())
+			{
+				let next = items.remove(i + 1);
+				if next.kind().is_path_collapsed() {
+					items[i].collapse_path();
 				}
+				items[i].fold(next);
+				let prefix = items[i].info().full_path().to_owned();
+				Self::unindent(items, &prefix, i + 1);
+			} else {
+				i += 1;
 			}
-
-			i += 1;
 		}
 	}
 
 	fn unindent(
 		items: &mut [FileTreeItem],
-		prefix: &str,
+		prefix: &Path,
 		start: usize,
 	) {
 		for elem in items.iter_mut().skip(start) {
-			if elem.info().full_path_str().starts_with(prefix) {
+			if elem.info().full_path().starts_with(prefix) {
 				elem.info_mut().unindent();
 			} else {
 				return;
@@ -562,7 +456,7 @@ mod tests {
 
 		assert!(tree.tree_items[1].info().is_visible());
 
-		tree.collapse(0, false);
+		tree.fold(0, Fold::Close);
 
 		assert!(!tree.tree_items[1].info().is_visible());
 	}
@@ -577,7 +471,7 @@ mod tests {
 		let mut tree =
 			FileTreeItems::new(&items, &BTreeSet::new()).unwrap();
 
-		tree.collapse(0, false);
+		tree.fold(0, Fold::Close);
 
 		let mut it = tree.iterate(0, 10);
 
@@ -609,7 +503,7 @@ mod tests {
 		let mut tree =
 			FileTreeItems::new(&items, &BTreeSet::new()).unwrap();
 
-		tree.collapse(1, false);
+		tree.fold(1, Fold::Close);
 
 		let visibles = get_visible(&tree);
 
@@ -623,7 +517,7 @@ mod tests {
 			]
 		);
 
-		tree.expand(1, false);
+		tree.fold(1, Fold::Open);
 
 		let visibles = get_visible(&tree);
 
@@ -654,8 +548,8 @@ mod tests {
 		let mut tree =
 			FileTreeItems::new(&items, &BTreeSet::new()).unwrap();
 
-		tree.collapse(1, false);
-		tree.collapse(0, false);
+		tree.fold(1, Fold::Close);
+		tree.fold(0, Fold::Close);
 
 		assert_eq!(
 			get_visible(&tree),
@@ -668,7 +562,7 @@ mod tests {
 			]
 		);
 
-		tree.expand(0, false);
+		tree.fold(0, Fold::Open);
 
 		assert_eq!(
 			get_visible(&tree),
@@ -697,7 +591,7 @@ mod tests {
 		let mut tree =
 			FileTreeItems::new(&items, &BTreeSet::new()).unwrap();
 
-		tree.collapse(0, false);
+		tree.fold(0, Fold::Close);
 
 		let visibles = get_visible(&tree);
 
@@ -727,7 +621,7 @@ mod tests {
 		let mut tree =
 			FileTreeItems::new(&items, &BTreeSet::new()).unwrap();
 
-		tree.collapse(1, false);
+		tree.fold(1, Fold::Close);
 
 		let visibles = get_visible(&tree);
 
@@ -741,7 +635,7 @@ mod tests {
 			]
 		);
 
-		tree.collapse(0, false);
+		tree.fold(0, Fold::Close);
 
 		let visibles = get_visible(&tree);
 
@@ -755,7 +649,7 @@ mod tests {
 			]
 		);
 
-		tree.expand(0, false);
+		tree.fold(0, Fold::Open);
 
 		let visible = get_visible(&tree);
 
@@ -788,7 +682,7 @@ mod tests {
 		let mut tree =
 			FileTreeItems::new(&items, &BTreeSet::new()).unwrap();
 
-		tree.collapse(0, true);
+		tree.fold(0, Fold::CloseRecursive);
 
 		let res = tree.show_element(5).unwrap();
 		assert_eq!(res, 4);
@@ -822,7 +716,7 @@ mod tests {
 		let mut tree =
 			FileTreeItems::new(&items, &BTreeSet::new()).unwrap();
 
-		tree.collapse(0, true);
+		tree.fold(0, Fold::CloseRecursive);
 
 		assert_eq!(
 			get_visible(&tree),
@@ -863,7 +757,7 @@ mod tests {
 		let mut tree =
 			FileTreeItems::new(&items, &BTreeSet::new()).unwrap();
 
-		tree.collapse(0, true);
+		tree.fold(0, Fold::CloseRecursive);
 
 		let res = tree.show_element(2).unwrap();
 		assert_eq!(res, 4);
@@ -892,7 +786,7 @@ mod tests {
 		let mut tree =
 			FileTreeItems::new(&items, &BTreeSet::new()).unwrap();
 
-		tree.collapse(0, true);
+		tree.fold(0, Fold::CloseRecursive);
 
 		assert_eq!(
 			get_visible(&tree),
@@ -921,6 +815,20 @@ mod tests {
 mod test_merging {
 	use super::*;
 	use pretty_assertions::assert_eq;
+
+	#[test]
+	fn merged_row_preserves_a_collapsed_child() {
+		let paths = [Path::new("a/b/file"), Path::new("c/file")];
+		let closed = String::from("a/b");
+		let mut tree =
+			FileTreeItems::new(&paths, &BTreeSet::from([&closed]))
+				.unwrap();
+		assert!(tree.tree_items[0].kind().is_path_collapsed());
+		assert!(!tree.tree_items[1].info().is_visible());
+		assert!(tree.tree_items[3].info().is_visible());
+		assert!(tree.fold(0, Fold::Open));
+		assert!(tree.tree_items[1].info().is_visible());
+	}
 
 	#[test]
 	fn test_merge_simple() {

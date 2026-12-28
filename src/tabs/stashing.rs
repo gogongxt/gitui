@@ -6,7 +6,7 @@ use crate::{
 		CommandBlocking, CommandInfo, Component, DrawableComponent,
 		EventState, StatusTreeComponent,
 	},
-	keys::{key_match, SharedKeyConfig},
+	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	queue::{InternalEvent, Queue},
 	strings,
 	ui::style::SharedTheme,
@@ -169,6 +169,14 @@ impl DrawableComponent for Stashing {
 }
 
 impl Component for Stashing {
+	fn key_scope(&self) -> KeyScope {
+		self.index.key_scope()
+	}
+
+	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		self.index.navigate(action)
+	}
+
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,

@@ -266,6 +266,7 @@ mod tests {
 			Ok(terminal.backend().to_string())
 		};
 
+		assert!(type_keys(&mut gitui, "gT")?.contains("┌Unstaged"));
 		assert!(type_keys(&mut gitui, "6")?.contains("┌Reflog "));
 		assert!(type_keys(&mut gitui, "gt")?.contains("┌Reflog "));
 		assert!(type_keys(&mut gitui, "1")?.contains("┌Unstaged"));

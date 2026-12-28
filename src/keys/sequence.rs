@@ -372,11 +372,25 @@ mod tests {
 		let mut seq = KeySequence::default();
 		for (scope, first, suffix, expected, excluded) in [
 			(
+				KeyScope::Diff,
+				'[',
+				'f',
+				Navigation::PreviousFile,
+				"‹[t›",
+			),
+			(
 				KeyScope::SingleFileDiff,
 				']',
 				'c',
 				Navigation::NextHunk,
 				"‹]f›",
+			),
+			(
+				KeyScope::Tree,
+				'z',
+				'C',
+				Navigation::FoldCloseRecursive,
+				"[gh]",
 			),
 			(
 				KeyScope::List,
@@ -423,11 +437,34 @@ mod tests {
 	}
 
 	#[test]
+	fn narrow_hints_keep_complete_actions_together() {
+		let mut seq = KeySequence::default();
+		let keys = KeysList::default();
+		let now = Instant::now();
+		seq.resolve(char_key('z'), KeyScope::Tree, &keys, now);
+		assert!(seq.tick(&keys, now + HINT_DELAY));
+		let hint = seq.hint().expect("tree hints");
+		let lines = crate::strings::hint_lines(hint, 68);
+		assert!(lines.iter().all(|l| l.width() <= 68));
+		assert!(lines
+			.iter()
+			.any(|l| l.to_string().contains("[zM] Close all")));
+		assert_eq!(
+			lines
+				.iter()
+				.map(ToString::to_string)
+				.collect::<Vec<_>>()
+				.join("  "),
+			hint
+		);
+	}
+
+	#[test]
 	fn g_only_offers_top_outside_log() {
 		let keys = KeysList::default();
 		let mut seq = KeySequence::default();
 		let now = Instant::now();
-		for scope in [KeyScope::List, KeyScope::Document] {
+		for scope in [KeyScope::List, KeyScope::Tree] {
 			assert_eq!(
 				seq.resolve(char_key('g'), scope, &keys, now),
 				None
