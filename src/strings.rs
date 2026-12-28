@@ -19,6 +19,12 @@ const fn navigation_label(action: Navigation) -> &'static str {
 		Navigation::ViewTop => "Align top",
 		Navigation::ViewCenter => "Center",
 		Navigation::ViewBottom => "Align bottom",
+		Navigation::NextMainline => "Next mainline",
+		Navigation::PreviousMainline => "Prev mainline",
+		Navigation::NextMerge => "Next merge",
+		Navigation::PreviousMerge => "Prev merge",
+		Navigation::NextTag => "Next tag",
+		Navigation::PreviousTag => "Prev tag",
 		Navigation::NextHunk => "Next hunk",
 		Navigation::PreviousHunk => "Prev hunk",
 		Navigation::NextFile => "Next file",
@@ -658,6 +664,17 @@ pub mod commands {
 		action: Navigation,
 	) -> CommandText {
 		let (desc, group) = match action {
+			Navigation::NextMainline
+			| Navigation::PreviousMainline => (
+				"jump along HEAD's first-parent history",
+				CMD_GROUP_LOG,
+			),
+			Navigation::NextMerge | Navigation::PreviousMerge => {
+				("jump to a merge commit", CMD_GROUP_LOG)
+			}
+			Navigation::NextTag | Navigation::PreviousTag => {
+				("jump to a tagged commit", CMD_GROUP_LOG)
+			}
 			Navigation::LogJumpHead | Navigation::LogToggleGraph => {
 				("navigate Log", CMD_GROUP_LOG)
 			}

@@ -21,7 +21,7 @@ use asyncgit::{
 		LogFilterSearchOptions, RepoPathRef,
 	},
 	AsyncCommitFilterJob, AsyncGitNotification, AsyncLog,
-	CommitFilesParams, LogScope, ProgressPercent,
+	CommitFilesParams, LogLandmark, LogScope, ProgressPercent,
 };
 use crossbeam_channel::Sender;
 use crossterm::event::Event;
@@ -468,8 +468,33 @@ impl Component for Revlog {
 	}
 
 	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		let target = match action {
+			Navigation::NextMainline => {
+				Some((LogLandmark::Mainline, true))
+			}
+			Navigation::PreviousMainline => {
+				Some((LogLandmark::Mainline, false))
+			}
+			Navigation::NextMerge => Some((LogLandmark::Merge, true)),
+			Navigation::PreviousMerge => {
+				Some((LogLandmark::Merge, false))
+			}
+			Navigation::NextTag => Some((LogLandmark::Tag, true)),
+			Navigation::PreviousTag => {
+				Some((LogLandmark::Tag, false))
+			}
+			_ => None,
+		};
 		let old = self.list.selection();
-		self.list.navigate(action)?;
+		if let Some((kind, forward)) = target {
+			if let Some(id) =
+				self.git_log.landmark(old, kind, forward)
+			{
+				self.list.select_commit(id)?;
+			}
+		} else {
+			self.list.navigate(action)?;
+		}
 		if old != self.list.selection() {
 			self.update_view()?;
 		}

@@ -45,13 +45,16 @@ Press `Esc` or your `exit_popup` key to cancel. A sequence times out one second 
 | Lists and documents | `gg` / `G` | Go to the top / bottom (`Home` / `End` still work) | `Home` / `End` |
 | Panes with a selected row | `zz` / `zt` / `zb` | Keep the selection and place it at the center / top / bottom, as far as the edges allow | `ViewCenter` / `ViewTop` / `ViewBottom` |
 | Log | `gh` | Select HEAD, like `Alt+h`, without checking anything out | `LogJumpHead` |
+| Log | `]m` / `[m` | Next / previous commit on HEAD's first-parent chain | `NextMainline` / `PreviousMainline` |
+| Log | `]M` / `[M` | Next / previous merge commit | `NextMerge` / `PreviousMerge` |
+| Log | `]t` / `[t` | Next / previous tagged commit | `NextTag` / `PreviousTag` |
 | Diff | `]c` / `[c` | Next / previous hunk | `NextHunk` / `PreviousHunk` |
 | Multi-file Diff | `]f` / `[f` | Next / previous visible file, keeping Diff focused and staged and unstaged changes separate | `NextFile` / `PreviousFile` |
 | File trees | `za` / `zo` / `zc` | Toggle / open / close a directory | `FoldToggle` / `FoldOpen` / `FoldClose` |
 | File trees | `zO` / `zC` | Open / close a subtree recursively | `FoldOpenRecursive` / `FoldCloseRecursive` |
 | File trees | `zR` / `zM` | Open / close all directories | `FoldOpenAll` / `FoldCloseAll` |
 
-In Diff, `]` moves down and `[` moves up, without wrapping. Directory commands work in Status, Files, Stashing and commit file lists. On a file they target its parent directory. `zM` leaves the Files root (`.`) open.
+In Log and Diff, `]` moves down and `[` moves up, without wrapping. Log jumps use the loaded history in the current `Alt+p` scope. The first-parent chain is independent of graph columns: `]m` skips merged side branches without hiding them. Directory commands work in Status, Files, Stashing and commit file lists. On a file they target its parent directory. `zM` leaves the Files root (`.`) open.
 
 ### Single-key motions
 

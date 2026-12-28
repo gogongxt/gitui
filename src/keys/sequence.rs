@@ -371,6 +371,7 @@ mod tests {
 		let now = Instant::now();
 		let mut seq = KeySequence::default();
 		for (scope, first, suffix, expected, excluded) in [
+			(KeyScope::Log, ']', 'M', Navigation::NextMerge, "‹]c›"),
 			(
 				KeyScope::Diff,
 				'[',
@@ -426,11 +427,11 @@ mod tests {
 			Some(ResolvedKey::Key(char_key('z')))
 		);
 		assert_eq!(
-			seq.resolve(char_key(']'), KeyScope::Diff, &keys, now),
+			seq.resolve(char_key(']'), KeyScope::Log, &keys, now),
 			None
 		);
 		assert_eq!(
-			seq.resolve(char_key('t'), KeyScope::Diff, &keys, now),
+			seq.resolve(char_key('c'), KeyScope::Log, &keys, now),
 			None
 		);
 		assert!(!seq.is_pending());

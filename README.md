@@ -27,6 +27,7 @@ This fork builds on [GitUI](https://github.com/gitui-org/gitui) and the [streami
 
 - In **Log** (`2`), `Alt+p` switches between the graph of all refs and a flat list of HEAD history, including merged branches. `gh` or `Alt+h` selects HEAD without checking out a branch.
 - Use `gg` / `G` for the top / bottom, `zz` to center the selection, and `Ctrl+d` / `Ctrl+u` for half pages. Pause briefly after `g`, `z`, `[` or `]` to see [key sequences](KEY_CONFIG.md#key-sequences) for the focused pane. Press `Esc` to cancel.
+- In **Log**, `]m` follows the first-parent chain, `]M` finds merges, and `]t` finds tags. Use `[` instead of `]` to go back.
 - In a file tree, `za` toggles a directory. In a **Diff**, use `]c` / `[c` for hunks and `]f` / `[f` to switch files without leaving the diff.
 - HEAD and its first parents occupy the leftmost lane. Only their messages are flush left. Commits ahead of HEAD appear on the right and connect back at their actual parent. On wide graphs, `…` marks folded lanes so commit subjects stay visible.
 - `Enter` shows commit details and total line changes beside the file count. In a **Diff**, `Alt+p` cycles the display layout instead. `delta` is optional.

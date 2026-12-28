@@ -40,6 +40,17 @@ pub enum LogScope {
 	Head,
 }
 
+/// A kind of commit to jump to in the delivered log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogLandmark {
+	/// HEAD and its first-parent chain.
+	Mainline,
+	/// A commit with more than one parent.
+	Merge,
+	/// A commit pointed to by one or more tags.
+	Tag,
+}
+
 /// A snapshot replacement or an append to the current history.
 pub struct LogBatch {
 	/// Present only on replacement.
@@ -50,13 +61,50 @@ pub struct LogBatch {
 	pub preview: Vec<CommitInfo>,
 }
 
+// All positions refer to `entries`, so no landmark needs a copy of
+// its commit ID. `on_head` maps a compact HEAD row back to that walk.
+#[derive(Default)]
+struct LogIndex {
+	on_head: Vec<usize>,
+	mainline: Vec<usize>,
+	merges: Vec<usize>,
+	head_merges: Vec<usize>,
+	tags: Vec<usize>,
+	head_tags: Vec<usize>,
+}
+
+impl LogIndex {
+	fn append(&mut self, batch: &mut Self) {
+		self.on_head.append(&mut batch.on_head);
+		self.mainline.append(&mut batch.mainline);
+		self.merges.append(&mut batch.merges);
+		self.head_merges.append(&mut batch.head_merges);
+		self.tags.append(&mut batch.tags);
+		self.head_tags.append(&mut batch.head_tags);
+	}
+
+	fn positions(
+		&self,
+		scope: LogScope,
+		kind: LogLandmark,
+	) -> &[usize] {
+		match (scope, kind) {
+			(_, LogLandmark::Mainline) => &self.mainline,
+			(LogScope::AllRefs, LogLandmark::Merge) => &self.merges,
+			(LogScope::Head, LogLandmark::Merge) => &self.head_merges,
+			(LogScope::AllRefs, LogLandmark::Tag) => &self.tags,
+			(LogScope::Head, LogLandmark::Tag) => &self.head_tags,
+		}
+	}
+}
+
 #[derive(Default)]
 struct AsyncLogResult {
 	preview: Vec<CommitInfo>,
 	completed_refs: Option<Arc<LogRefs>>,
 	refs: Option<Arc<LogRefs>>,
 	delivered_scope: Option<LogScope>,
-	on_head: Vec<bool>,
+	index: LogIndex,
 	last_check: Option<Instant>,
 	commits: Vec<CommitId>,
 	duration: Duration,
@@ -230,14 +278,11 @@ impl AsyncLog {
 			} else {
 				current.entries.len() - commits.len()
 			};
+			let rows = &current.index.on_head;
+			let first = rows.partition_point(|&i| i < start);
 			commits.clear();
 			commits.extend(
-				current.entries[start..]
-					.iter()
-					.zip(&current.on_head[start..])
-					.filter_map(|(entry, &reachable)| {
-						reachable.then_some(entry.0)
-					}),
+				rows[first..].iter().map(|&i| current.entries[i].0),
 			);
 		} else if previous == Some(LogScope::Head) && replace {
 			commits.clear();
@@ -257,6 +302,40 @@ impl AsyncLog {
 			commits,
 			preview,
 		})
+	}
+
+	/// Find the nearest matching commit strictly after (`forward`) or
+	/// before `from`, a global row in the last delivered scope.
+	/// Returns `None` for an invalid row or at either end; never wraps.
+	pub fn landmark(
+		&self,
+		from: usize,
+		kind: LogLandmark,
+		forward: bool,
+	) -> Option<CommitId> {
+		let current = self.current.lock().ok()?;
+		let scope = current.delivered_scope?;
+		// The worker indexes whole batches, but the undrained suffix
+		// of the walk is not yet part of the displayed list.
+		let end = current
+			.entries
+			.len()
+			.checked_sub(current.commits.len())?;
+		let from = match scope {
+			LogScope::AllRefs => from,
+			LogScope::Head => *current.index.on_head.get(from)?,
+		};
+		if from >= end {
+			return None;
+		}
+		let positions = current.index.positions(scope, kind);
+		let target = if forward {
+			positions.partition_point(|&i| i <= from)
+		} else {
+			positions.partition_point(|&i| i < from).checked_sub(1)?
+		};
+		let &row = positions.get(target)?;
+		(row < end).then(|| current.entries[row].0)
 	}
 
 	///
@@ -454,27 +533,48 @@ impl AsyncLog {
 		let start = Instant::now();
 		let mut entries = Vec::with_capacity(LIMIT_COUNT);
 		let mut first = true;
-		let mut frontier = HashSet::new();
-		if let Some(head) =
-			refs.as_ref().and_then(|r| r.head.as_ref())
-		{
-			frontier.insert(head.id);
-		}
-		let mut on_head = Vec::with_capacity(LIMIT_COUNT);
+		let mut next_mainline = refs
+			.as_ref()
+			.and_then(|r| r.head.as_ref())
+			.map(|head| head.id);
+		let mut frontier: HashSet<_> =
+			next_mainline.into_iter().collect();
+		let mut tags: HashSet<_, foldhash::fast::RandomState> = refs
+			.iter()
+			.flat_map(|r| r.tags.keys().copied())
+			.collect();
+		let mut index = LogIndex::default();
+		let mut row = 0;
 		loop {
 			let mut preview = Vec::new();
 			let done = read(&mut entries, &mut preview)? == 0;
 			if refs.is_some() {
-				// Children precede parents, so only the unvisited frontier crosses batches.
-				on_head.extend(entries.iter().map(
-					|(id, parents)| {
-						let reachable = frontier.remove(id);
-						if reachable {
-							frontier.extend(parents.iter().copied());
+				// Children precede parents. Follow every parent for the
+				// HEAD scope, but just the next first parent for mainline.
+				for (id, parents) in &entries {
+					let reachable = frontier.remove(id);
+					if reachable {
+						frontier.extend(parents.iter().copied());
+						index.on_head.push(row);
+						if next_mainline.as_ref() == Some(id) {
+							index.mainline.push(row);
+							next_mainline = parents.first().copied();
 						}
-						reachable
-					},
-				));
+					}
+					if parents.len() > 1 {
+						index.merges.push(row);
+						if reachable {
+							index.head_merges.push(row);
+						}
+					}
+					if tags.remove(id) {
+						index.tags.push(row);
+						if reachable {
+							index.head_tags.push(row);
+						}
+					}
+					row += 1;
+				}
 			}
 			let mut current = arc_current.lock()?;
 			if first && refs.is_some() {
@@ -482,7 +582,7 @@ impl AsyncLog {
 				current.completed_refs = None;
 				current.refs.clone_from(&refs);
 				current.delivered_scope = None;
-				current.on_head.clear();
+				current.index = LogIndex::default();
 				current.walker = GraphWalker::new();
 				current.entries.clear();
 				current.commits.clear();
@@ -496,7 +596,7 @@ impl AsyncLog {
 			current.commits.extend(entries.iter().map(|&(id, _)| id));
 			if refs.is_some() {
 				current.entries.append(&mut entries);
-				current.on_head.append(&mut on_head);
+				current.index.append(&mut index);
 			} else {
 				entries.clear();
 			}
@@ -530,8 +630,8 @@ mod tests {
 	use tempfile::TempDir;
 
 	use crate::sync::tests::{debug_cmd_print, repo_init};
-	use crate::sync::RepoPath;
-	use crate::AsyncLog;
+	use crate::sync::{RepoPath, Tag};
+	use crate::{AsyncLog, LogLandmark};
 
 	use super::{
 		AsyncLogResult, CommitId, LogRefs, LogScope, Result,
@@ -603,6 +703,7 @@ mod tests {
 	fn switching_scope_tracks_all_merge_parents_across_batches(
 	) -> Result<()> {
 		use smallvec::smallvec;
+		use LogLandmark::Mainline;
 		let [other, head, left, right, root] =
 			[1, 2, 3, 4, 5].map(|i| {
 				CommitId::from_str_unchecked(&format!("{i:040}"))
@@ -626,8 +727,16 @@ mod tests {
 					]),
 					2 => {
 						assert_eq!(
+							log.landmark(0, Mainline, true),
+							None
+						);
+						assert_eq!(
 							log.extract_batch(LogScope::AllRefs)?.1,
 							[other, head]
+						);
+						assert_eq!(
+							log.landmark(0, Mainline, true),
+							Some(head)
 						);
 						let (refs, commits) =
 							log.extract_batch(LogScope::Head)?;
@@ -639,9 +748,22 @@ mod tests {
 						]);
 					}
 					3 => {
+						// Neither source nor target can be undelivered.
+						assert_eq!(
+							log.landmark(0, Mainline, true),
+							None
+						);
+						assert_eq!(
+							log.landmark(1, Mainline, false),
+							None
+						);
 						assert_eq!(
 							log.extract_batch(LogScope::Head)?,
 							(None, vec![left, right])
+						);
+						assert_eq!(
+							log.landmark(0, Mainline, true),
+							Some(left)
 						);
 						out.push((root, smallvec![]));
 					}
@@ -654,17 +776,114 @@ mod tests {
 			&tx,
 			Some(Arc::new(refs)),
 		)?;
+		assert_eq!(log.landmark(1, Mainline, true), None);
 		let (refs, commits) = log.extract_batch(LogScope::AllRefs)?;
 		assert!(refs.is_some());
 		assert_eq!(commits, [other, head, left, right, root]);
+		assert_eq!(log.landmark(2, Mainline, true), Some(root));
 		assert_eq!(
 			log.extract_batch(LogScope::Head)?.1,
 			[head, left, right, root]
 		);
+		assert_eq!(log.landmark(3, Mainline, false), Some(left));
 		assert_eq!(
 			log.extract_batch(LogScope::Head)?,
 			(None, vec![])
 		);
+		Ok(())
+	}
+
+	#[test]
+	fn landmarks_use_only_the_delivered_scope_and_snapshot(
+	) -> Result<()> {
+		use smallvec::smallvec;
+		use LogLandmark::{Mainline, Merge};
+		let [head, other, side, first, root] =
+			[1, 2, 3, 4, 5].map(|i| {
+				CommitId::from_str_unchecked(&format!("{i:040}"))
+					.expect("test ID")
+			});
+		let (tx, _rx) = unbounded();
+		let log = AsyncLog::new(".".into(), &tx, None);
+		let publish = |refs, mut entries: Vec<_>| {
+			AsyncLog::walk_loop(
+				|out, _| {
+					out.append(&mut entries);
+					Ok(out.len())
+				},
+				&log.current,
+				&log.background,
+				&tx,
+				Some(Arc::new(refs)),
+			)
+		};
+		let mut refs = LogRefs::default();
+		refs.head = Some(crate::sync::Head {
+			name: "HEAD".into(),
+			id: head,
+		});
+		refs.tags.insert(other, vec![Tag::new("topic")]);
+		refs.tags
+			.insert(side, vec![Tag::new("v2"), Tag::new("alias")]);
+		refs.tags.insert(root, vec![Tag::new("v1")]);
+		publish(
+			refs,
+			vec![
+				(head, smallvec![first, side]),
+				(other, smallvec![side, first]),
+				(side, smallvec![root]),
+				(first, smallvec![root]),
+				(root, smallvec![]),
+			],
+		)?;
+		log.extract_window(LogScope::AllRefs)?;
+		assert_eq!(log.landmark(0, Merge, true), Some(other));
+		assert_eq!(log.landmark(1, Merge, false), Some(head));
+		assert_eq!(log.landmark(1, Merge, true), None);
+		assert_eq!(
+			log.landmark(0, LogLandmark::Tag, true),
+			Some(other)
+		);
+		assert_eq!(
+			log.landmark(2, LogLandmark::Tag, true),
+			Some(root)
+		);
+		assert_eq!(log.landmark(usize::MAX, Merge, false), None);
+
+		log.extract_window(LogScope::Head)?;
+		assert_eq!(log.landmark(0, Merge, true), None);
+		assert_eq!(log.landmark(1, Merge, false), Some(head));
+		assert_eq!(log.landmark(0, Mainline, true), Some(first));
+		assert_eq!(
+			log.landmark(0, LogLandmark::Tag, true),
+			Some(side)
+		);
+		assert_eq!(log.landmark(1, LogLandmark::Tag, false), None);
+		assert_eq!(
+			log.landmark(3, LogLandmark::Tag, false),
+			Some(side)
+		);
+
+		// The replacement has tags, but no HEAD and no merges.
+		let mut refs = LogRefs::default();
+		refs.tags.insert(root, vec![Tag::new("v1")]);
+		publish(
+			refs,
+			vec![(first, smallvec![root]), (root, smallvec![])],
+		)?;
+		assert_eq!(log.landmark(0, LogLandmark::Tag, true), None);
+		log.extract_window(LogScope::AllRefs)?;
+		assert_eq!(
+			log.landmark(0, LogLandmark::Tag, true),
+			Some(root)
+		);
+		assert_eq!(log.landmark(1, Merge, false), None);
+		assert_eq!(log.landmark(1, Mainline, false), None);
+		assert!(log
+			.extract_window(LogScope::Head)?
+			.commits
+			.is_empty());
+		assert_eq!(log.landmark(0, LogLandmark::Tag, true), None);
 		Ok(())
 	}
 

@@ -15,6 +15,12 @@ pub enum Navigation {
 	ViewTop,
 	ViewCenter,
 	ViewBottom,
+	NextMainline,
+	PreviousMainline,
+	NextMerge,
+	PreviousMerge,
+	NextTag,
+	PreviousTag,
 	NextHunk,
 	PreviousHunk,
 	NextFile,
@@ -48,6 +54,12 @@ impl Navigation {
 			("zz", Self::ViewCenter),
 			("zt", Self::ViewTop),
 			("zb", Self::ViewBottom),
+			("]m", Self::NextMainline),
+			("[m", Self::PreviousMainline),
+			("]M", Self::NextMerge),
+			("[M", Self::PreviousMerge),
+			("]t", Self::NextTag),
+			("[t", Self::PreviousTag),
 			("]c", Self::NextHunk),
 			("[c", Self::PreviousHunk),
 			("]f", Self::NextFile),
@@ -70,9 +82,14 @@ impl Navigation {
 			return false;
 		}
 		match self {
-			Self::LogJumpHead | Self::LogToggleGraph => {
-				matches!(scope, KeyScope::Log)
-			}
+			Self::LogJumpHead
+			| Self::LogToggleGraph
+			| Self::NextMainline
+			| Self::PreviousMainline
+			| Self::NextMerge
+			| Self::PreviousMerge
+			| Self::NextTag
+			| Self::PreviousTag => matches!(scope, KeyScope::Log),
 			Self::NextHunk | Self::PreviousHunk => matches!(
 				scope,
 				KeyScope::Diff | KeyScope::SingleFileDiff
