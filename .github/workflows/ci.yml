@@ -58,7 +58,7 @@ jobs:
 
       - name: Install commit-signing tools (macos)
         if: runner.os == 'macOS'
-        run: brew install gnupg
+        run: command -v gpgsm || brew install gnupg
 
       - name: Run tests
         run: make test
@@ -180,10 +180,11 @@ jobs:
 
       - uses: taiki-e/install-action@nextest
 
-      - name: Install ARM cross compilers, emulation and signing tools
+      - name: Install ARM cross compilers, emulation and test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf qemu-user gpgsm
+          sudo apt-get install -y gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf qemu-user gpgsm git-delta
+          delta --version
 
       - name: Setup ARM toolchain
         run: |
