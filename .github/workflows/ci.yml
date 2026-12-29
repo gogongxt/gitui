@@ -369,7 +369,8 @@ jobs:
 
   test-homebrew:
     name: Test Homebrew Formula (macOS)
-    runs-on: macos-26-intel
+    # Homebrew no longer builds dependency bottles for Intel Macs.
+    runs-on: macos-latest
     steps:
       - name: Set up Homebrew
         uses: Homebrew/actions/setup-homebrew@main
