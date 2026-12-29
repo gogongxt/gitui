@@ -1292,11 +1292,12 @@ impl App {
 
 		// heuristic, since tui doesn't provide a way to know
 		// how much space is needed to draw a `Tabs`
-		let tabs_len: usize =
-			tab_labels.iter().map(Span::width).sum::<usize>()
-				+ tab_labels.len().saturating_sub(1)
-					* (divider.width() + DIVIDER_PAD_SPACES)
-				+ SIDE_PADS + MARGIN_LEFT_AND_RIGHT;
+		let labels =
+			tab_labels.iter().map(Span::width).sum::<usize>();
+		let dividers = tab_labels.len().saturating_sub(1)
+			* (divider.width() + DIVIDER_PAD_SPACES);
+		let tabs_len =
+			labels + dividers + SIDE_PADS + MARGIN_LEFT_AND_RIGHT;
 
 		let left_right = Layout::default()
 			.direction(Direction::Horizontal)

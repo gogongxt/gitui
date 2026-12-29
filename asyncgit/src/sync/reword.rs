@@ -37,11 +37,9 @@ pub fn reword(
 		// Check if there are any staged changes
 		let parent = repo.find_commit(head.into())?;
 		let tree = parent.tree()?;
-		if repo
-			.diff_tree_to_index(Some(&tree), None, None)?
-			.deltas()
-			.len() == 0
-		{
+		let staged =
+			repo.diff_tree_to_index(Some(&tree), None, None)?;
+		if staged.deltas().len() == 0 {
 			undo_last_commit(repo_path)?;
 			return super::commit(repo_path, message);
 		}

@@ -402,7 +402,8 @@ impl CommitList {
 		self.update_scroll_speed();
 
 		#[allow(clippy::cast_possible_truncation)]
-		let speed_int = usize::try_from(self.scroll_state.1 as i64)?.max(1);
+		let speed = self.scroll_state.1 as i64;
+		let speed_int = usize::try_from(speed)?.max(1);
 
 		let page_offset = usize::from(
 			self.current_size.get().unwrap_or_default().1,

@@ -329,8 +329,8 @@ fn rebuild(
 			let is_top_separator = !trimmed.is_empty()
 				&& trimmed.ends_with('\u{2510}')
 				&& trimmed.chars().all(|c| {
-					c == '\u{2500}'
-						|| c == '\u{2510}' || c.is_whitespace()
+					matches!(c, '\u{2500}' | '\u{2510}')
+						|| c.is_whitespace()
 				});
 			if is_top_separator {
 				if first_separator_seen {
