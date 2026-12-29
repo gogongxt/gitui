@@ -183,12 +183,13 @@ impl Gitui {
 		&self,
 		expected: AsyncGitNotification,
 	) {
+		let deadline =
+			Instant::now() + std::time::Duration::from_secs(5);
 		loop {
-			let actual = self
-				.rx_git
-				.recv_timeout(std::time::Duration::from_millis(100))
-				.unwrap();
-
+			let actual =
+				self.rx_git.recv_deadline(deadline).unwrap_or_else(
+					|err| panic!("waiting for {expected:?}: {err}"),
+				);
 			if actual == expected {
 				break;
 			}
