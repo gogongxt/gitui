@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## [v3.3] - 2026-12-29
+
+Jump through history, file trees and diffs with Vim-style shortcuts. Both the default and Vim layouts support the new keys.
+
+### Navigation
+* Use `gg` / `G` for top / bottom and `gh` to select HEAD without checking it out. Type quickly to keep the command bar unchanged, or pause for about 200 ms to see shortcuts for the focused pane. Older Vim keymaps can keep single-key `g` with `sequences: Some([])`.
+* Place the selection at the center, top or bottom with `zz`, `zt` or `zb`. Move half a page with `Ctrl+d` / `Ctrl+u` or a full page with `Ctrl+f` / `Ctrl+b`.
+* In Log search and Diff, go forward with `n` or `Ctrl+n` and back with `N`, `p` or `Ctrl+p`. Search results wrap; diff hunks stop at the ends. While searching, `p` never opens Push Tags.
+
+### Log
+* Jump between first-parent commits with `]m` / `[m`, merges with `]M` / `[M` and tagged commits with `]t` / `[t`. These jumps use the history already loaded for the current view.
+* Go back or forward with `Ctrl+o` / `Ctrl+i`, or swap the last two positions with `''`. With default bindings, `Tab` acts as `Ctrl+i` only when a forward jump is available.
+* HEAD is now light cyan and remote-tracking branches are light green. Local branches stay yellow and tags stay magenta. Customize the new colors with `head_fg` and `remote_fg`.
+
+### Files and Diff
+* Toggle directories with `za`, open or close them with `zo` / `zc`, recurse with `zO` / `zC`, or expand or collapse all with `zR` / `zM`.
+* Jump between hunks with `]c` / `[c` and visible files with `]f` / `[f` without leaving Diff. File jumps keep staged and unstaged changes separate.
+* Both delta layouts now show staged stash changes, untracked files saved by `git stash -u` and merge changes that match a later parent. Initial commits also show their diff when `log.showRoot` is off.
+
 ## [v3.2] - 2026-12-25
 
 Log now keeps the current branch easy to follow, even when other branches are ahead or the graph is wider than the terminal.
