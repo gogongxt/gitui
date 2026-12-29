@@ -312,7 +312,10 @@ mod test {
 			files(&["./a/b/file", "./c/m", "./c/n", "./z"]);
 		assert!(!tree.move_by(false, 1));
 		assert!(tree.move_by(true, 1));
-		assert_eq!(tree.selected_item().unwrap().path_str(), "a/b");
+		assert_eq!(
+			tree.selected_item().unwrap().path(),
+			Path::new("a/b")
+		);
 		assert!(tree.fold(Fold::Close));
 		assert_eq!(tree.visual_selection().unwrap().count, 6);
 
@@ -342,7 +345,10 @@ mod test {
 		assert!(!tree.fold(Fold::Open));
 		assert!(tree.selected_file().is_some());
 		assert!(tree.fold(Fold::Toggle));
-		assert_eq!(tree.selected_item().unwrap().path_str(), "b/c");
+		assert_eq!(
+			tree.selected_item().unwrap().path(),
+			Path::new("b/c")
+		);
 		assert!(!tree.fold(Fold::Close));
 		assert!(tree.move_selection(MoveSelection::Left));
 		assert!(tree.fold(Fold::Close));
