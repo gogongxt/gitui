@@ -39,6 +39,7 @@ impl Cache {
 		let width = match format {
 			ObjectFormat::Sha1 => 20,
 			ObjectFormat::Sha256 => 32,
+			_ => return None,
 		};
 		Some(Self { path, width })
 	}

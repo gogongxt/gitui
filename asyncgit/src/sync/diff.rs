@@ -157,7 +157,7 @@ pub(crate) fn get_diff_raw<'a>(
 	// scope_time!("get_diff_raw");
 
 	let mut opt = diff_options(options);
-	opt.pathspec(p);
+	opt.pathspec(p)?;
 	opt.reverse(reverse);
 
 	let diff = if stage {
@@ -219,7 +219,7 @@ pub(crate) fn unstaged_stats_for_paths(
 	if !paths.is_empty() {
 		opts.disable_pathspec_match(true);
 		for path in paths {
-			opts.pathspec(path);
+			opts.pathspec(path)?;
 		}
 	}
 	let diff = repo.diff_index_to_workdir(None, Some(&mut opts))?;

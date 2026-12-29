@@ -135,7 +135,7 @@ pub fn get_compare_commits_diff(
 		opts.interhunk_lines(options.interhunk_lines);
 	}
 	if let Some(p) = &pathspec {
-		opts.pathspec(p.clone());
+		opts.pathspec(p)?;
 	}
 
 	let diff: Diff<'_> = repo.diff_tree_to_tree(
@@ -175,7 +175,7 @@ pub(crate) fn get_commit_diff<'a>(
 		opts.interhunk_lines(options.interhunk_lines);
 	}
 	if let Some(p) = &pathspec {
-		opts.pathspec(p.clone());
+		opts.pathspec(p)?;
 	}
 	opts.show_binary(true);
 

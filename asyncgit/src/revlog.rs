@@ -474,7 +474,7 @@ impl AsyncLog {
 		// Resolve GIT_DIR and linked worktrees once for both the refs and the walk.
 		let mut repo = gix_repo(repo_path)?;
 		let previous = arc_current.lock()?.completed_refs.clone();
-		let objects = git2::Repository::open(repo.git_dir())?;
+		let mut objects = git2::Repository::open(repo.git_dir())?;
 		if let Some(workdir) = repo_path.workdir() {
 			objects.set_workdir(workdir, false)?;
 		}
