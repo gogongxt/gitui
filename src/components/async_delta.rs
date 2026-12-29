@@ -152,9 +152,69 @@ impl AsyncDelta {
 	}
 }
 
+fn git_patch(
+	repo: &RepoPath,
+	work_dir: &str,
+	params: &DeltaParams,
+	diff: &FileDiff,
+) -> Option<Vec<u8>> {
+	use asyncgit::DiffType;
+	let untracked = matches!(params.diff_type, DiffType::WorkDir)
+		&& diff.untracked;
+	let run = |args: &[&str]| {
+		let mut git = std::process::Command::new("git");
+		git.current_dir(work_dir)
+			.arg("--literal-pathspecs")
+			.args(args)
+			.args(["--no-color", "--no-ext-diff"]);
+		if untracked {
+			git.args(["--no-index", "--", "/dev/null"]);
+		} else {
+			git.arg("--");
+		}
+		let output = git.arg(&params.path).output().ok()?;
+		(output.status.success()
+			|| untracked && output.status.code() == Some(1))
+		.then_some(output.stdout)
+	};
+	match &params.diff_type {
+		DiffType::WorkDir => run(&["diff"]),
+		DiffType::Stage => run(&["diff", "--cached"]),
+		DiffType::Commit(id) => {
+			// --diff-merges controls formatting, not path simplification.
+			// A staged file can match the stash's second (index) parent.
+			let show = |rev: &str| {
+				run(&[
+					"show",
+					"--format=",
+					"--root",
+					"--first-parent",
+					"--diff-merges=first-parent",
+					rev,
+				])
+			};
+			let patch = show(&id.to_string())?;
+			// The built-in diff also includes untracked files from
+			// a stash's third parent, unlike an ordinary merge.
+			if patch.is_empty()
+				&& !diff.hunks.is_empty()
+				&& asyncgit::sync::get_stashes(repo)
+					.ok()?
+					.contains(id)
+			{
+				show(&format!("{id}^3"))
+			} else {
+				Some(patch)
+			}
+		}
+		DiffType::Commits(ids) => {
+			run(&["diff", &ids.old.to_string(), &ids.new.to_string()])
+		}
+	}
+}
+
 /// Run `git diff | delta`, parse output, and build display lines.
 /// `None` on failure or empty diff.
-#[allow(clippy::too_many_lines)]
 fn run_delta(
 	repo: &RepoPath,
 	params: &DeltaParams,
@@ -166,45 +226,8 @@ fn run_delta(
 	}
 
 	let work_dir = asyncgit::sync::utils::repo_work_dir(repo).ok()?;
-	let mut git_cmd = std::process::Command::new("git");
-	git_cmd.current_dir(&work_dir).arg("--literal-pathspecs");
-	let untracked =
-		matches!(params.diff_type, asyncgit::DiffType::WorkDir)
-			&& diff.untracked;
-	match &params.diff_type {
-		asyncgit::DiffType::WorkDir => {
-			git_cmd.arg("diff");
-		}
-		asyncgit::DiffType::Stage => {
-			git_cmd.args(["diff", "--cached"]);
-		}
-		asyncgit::DiffType::Commit(id) => {
-			git_cmd.args([
-				"show",
-				"--format=",
-				"--diff-merges=first-parent",
-				&id.to_string(),
-			]);
-		}
-		asyncgit::DiffType::Commits(ids) => {
-			git_cmd.args([
-				"diff",
-				&ids.old.to_string(),
-				&ids.new.to_string(),
-			]);
-		}
-	}
-	git_cmd.args(["--no-color", "--no-ext-diff"]);
-	if untracked {
-		git_cmd.args(["--no-index", "--", "/dev/null"]);
-	} else {
-		git_cmd.arg("--");
-	}
-	let git_output = git_cmd.arg(path).output().ok()?;
-	if !(git_output.status.success()
-		|| untracked && git_output.status.code() == Some(1))
-		|| git_output.stdout.is_empty()
-	{
+	let stdin_data = git_patch(repo, &work_dir, params, diff)?;
+	if stdin_data.is_empty() {
 		return None;
 	}
 	let mut delta_args = vec![
@@ -227,7 +250,6 @@ fn run_delta(
 			.stderr(std::process::Stdio::null())
 			.spawn()
 	{
-		let stdin_data = git_output.stdout;
 		let mut child_stdin = child.stdin.take();
 		let stdin_thread = std::thread::spawn(move || {
 			if let Some(ref mut stdin) = child_stdin {
@@ -665,6 +687,67 @@ mod tests {
 			side_by_side: false,
 			diff_hash: 0,
 		}
+	}
+
+	fn assert_commit_patch(
+		repo: &RepoPath,
+		id: asyncgit::sync::CommitId,
+		path: &str,
+		expected: &str,
+	) -> anyhow::Result<()> {
+		use asyncgit::{sync, DiffType};
+
+		let diff =
+			sync::get_diff_commit(repo, id, path.into(), None)?;
+		assert!(!diff.hunks.is_empty(), "{path}");
+		let params = make_params(path, DiffType::Commit(id));
+		let work_dir = sync::utils::repo_work_dir(repo)?;
+		let patch = super::git_patch(repo, &work_dir, &params, &diff)
+			.expect("git patch");
+		assert!(
+			String::from_utf8(patch)?.lines().any(|l| l == expected),
+			"{path}: missing {expected}"
+		);
+		Ok(())
+	}
+
+	#[test]
+	fn root_patch_ignores_log_show_root() -> anyhow::Result<()> {
+		use asyncgit::sync;
+
+		let (dir, git) = git2_testing::repo_init_empty();
+		git.config()?.set_bool("log.showRoot", false)?;
+		let repo = RepoPath::Path(dir.path().to_owned());
+		let file = "-first file.txt";
+		fs::write(dir.path().join(file), "initial\n")?;
+		sync::stage_add_file(&repo, std::path::Path::new(file))?;
+		let id = sync::commit(&repo, "initial")?;
+		assert_commit_patch(&repo, id, file, "+initial")
+	}
+
+	#[test]
+	fn stash_patch_matches_the_preview() -> anyhow::Result<()> {
+		use asyncgit::sync;
+		use std::path::Path;
+
+		let (dir, _repo) = git2_testing::repo_init();
+		let root = dir.path();
+		let repo = RepoPath::Path(root.to_owned());
+		let staged = "staged.txt";
+		let unstaged = "worktree.txt";
+		for path in [staged, unstaged] {
+			fs::write(root.join(path), "base\n")?;
+			sync::stage_add_file(&repo, Path::new(path))?;
+		}
+		sync::commit(&repo, "base")?;
+		fs::write(root.join(staged), "in index\n")?;
+		sync::stage_add_file(&repo, Path::new(staged))?;
+		fs::write(root.join(unstaged), "in worktree\n")?;
+		fs::write(root.join("new.txt"), "untracked\n")?;
+		let id = sync::stash_save(&repo, None, true, false)?;
+		assert_commit_patch(&repo, id, staged, "+in index")?;
+		assert_commit_patch(&repo, id, unstaged, "+in worktree")?;
+		assert_commit_patch(&repo, id, "new.txt", "+untracked")
 	}
 
 	/// `git diff <path>` for a deleted file used to fail with an
