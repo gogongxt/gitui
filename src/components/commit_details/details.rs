@@ -324,19 +324,11 @@ impl DetailsComponent {
 	}
 
 	fn move_scroll_top(&self, move_type: ScrollType) -> bool {
-		if self.data.is_some() {
-			self.scroll.move_top(move_type)
-		} else {
-			false
-		}
+		self.data.is_some() && self.scroll.move_top(move_type)
 	}
 
 	fn move_info_scroll_top(&self, move_type: ScrollType) -> bool {
-		if self.data.is_some() {
-			self.info_scroll.move_top(move_type)
-		} else {
-			false
-		}
+		self.data.is_some() && self.info_scroll.move_top(move_type)
 	}
 }
 

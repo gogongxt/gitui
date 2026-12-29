@@ -362,48 +362,31 @@ fn raw_diff_to_file_diff(
 
 				current_lines.push(diff_line);
 			}
+			true
 		};
 
-		let new_file_diff = if diff.deltas().len() == 1 {
-			if let Some(delta) = diff.deltas().next() {
-				if delta.status() == Delta::Untracked {
-					let relative_path =
-						delta.new_file().path().ok_or_else(|| {
-							Error::Generic(
-								"new file path is unspecified."
-									.to_string(),
-							)
-						})?;
-
-					let newfile_path = work_dir.join(relative_path);
-
-					if let Some(newfile_content) =
-						new_file_content(&newfile_path)
-					{
-						let mut patch = Patch::from_buffers(
-							&[],
-							None,
-							newfile_content.as_slice(),
-							Some(&newfile_path),
-							None,
-						)?;
-
-						patch.print(
-							&mut |delta,
-							      hunk: Option<DiffHunk>,
-							      line: git2::DiffLine| {
-								put(delta, hunk, line);
-								true
-							},
-						)?;
-
-						true
-					} else {
-						false
-					}
-				} else {
-					false
-				}
+		let untracked = diff.get_delta(0).filter(|delta| {
+			delta.status() == Delta::Untracked
+				&& diff.deltas().len() == 1
+		});
+		let new_file_diff = if let Some(delta) = untracked {
+			let relative_path =
+				delta.new_file().path().ok_or_else(|| {
+					Error::Generic(
+						"new file path is unspecified.".to_string(),
+					)
+				})?;
+			let path = work_dir.join(relative_path);
+			if let Some(content) = new_file_content(&path) {
+				Patch::from_buffers(
+					&[],
+					None,
+					&content,
+					Some(&path),
+					None,
+				)?
+				.print(&mut put)?;
+				true
 			} else {
 				false
 			}
@@ -412,13 +395,7 @@ fn raw_diff_to_file_diff(
 		};
 
 		if !new_file_diff {
-			diff.print(
-				DiffFormat::Patch,
-				move |delta, hunk, line: git2::DiffLine| {
-					put(delta, hunk, line);
-					true
-				},
-			)?;
+			diff.print(DiffFormat::Patch, put)?;
 		}
 
 		if !current_lines.is_empty() {

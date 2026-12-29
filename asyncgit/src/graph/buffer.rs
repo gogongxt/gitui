@@ -68,7 +68,7 @@ impl Buffer {
 	/// A blank column is not a parent edge. Only real children of HEAD
 	/// should draw a line down to it.
 	pub(super) fn reserve_head(&mut self, head: CommitAlias) {
-		debug_assert!(self.current.is_empty());
+		debug_assert_eq!(self.current, []);
 		self.pending_head = Some(head);
 		self.record(DeltaOp::Push { slot: None });
 	}
