@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-26-intel, windows-latest]
         rust: [nightly, stable, "1.88"]
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.rust == 'nightly' }}
@@ -30,7 +30,7 @@ jobs:
           shared-key: ${{ matrix.os }}-${{ env.cache-name }}-${{ matrix.rust }}
 
       - name: MacOS Workaround
-        if: matrix.os == 'macos-latest'
+        if: runner.os == 'macOS'
         run: cargo clean -p serde_derive -p thiserror
 
       - name: Install Rust
@@ -57,7 +57,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y gpgsm
 
       - name: Install commit-signing tools (macos)
-        if: matrix.os == 'macos-latest'
+        if: runner.os == 'macOS'
         run: brew install gnupg
 
       - name: Run tests
@@ -84,7 +84,7 @@ jobs:
           ls -l ./target/release/gitui.exe
 
       - name: Binary dependencies (mac)
-        if: matrix.os == 'macos-latest'
+        if: runner.os == 'macOS'
         run: |
           otool -L ./target/release/gitui
 
@@ -212,8 +212,8 @@ jobs:
           make build-linux-arm-release
           ls -l ./target/aarch64-unknown-linux-gnu/release/gitui || ls -l ./target/armv7-unknown-linux-gnueabihf/release/gitui || ls -l ./target/arm-unknown-linux-gnueabihf/release/gitui
 
-  build-apple-x86:
-    runs-on: macos-latest
+  build-apple-arm:
+    runs-on: macos-26-intel
     strategy:
       fail-fast: false
       matrix:
@@ -227,7 +227,7 @@ jobs:
         env:
           cache-name: ci
         with:
-          key: apple-x86-${{ env.cache-name }}-${{ matrix.rust }}
+          key: apple-arm-${{ env.cache-name }}-${{ matrix.rust }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@master
@@ -238,18 +238,17 @@ jobs:
         run: rustup override set ${{ matrix.rust }}
 
       - name: Setup target
-        run: rustup target add x86_64-apple-darwin
+        run: rustup target add aarch64-apple-darwin
 
       - name: Rustup Show
         run: rustup show
 
       - name: Build Debug
-        run: |
-          make build-apple-x86-debug
+        run: cargo build --locked --target aarch64-apple-darwin
       - name: Build Release
         run: |
-          make build-apple-x86-release
-          ls -l ./target/x86_64-apple-darwin/release/gitui
+          cargo build --locked --release --target aarch64-apple-darwin
+          lipo target/aarch64-apple-darwin/release/gitui -verify_arch arm64
 
   linting:
     name: Lints
@@ -369,7 +368,7 @@ jobs:
 
   test-homebrew:
     name: Test Homebrew Formula (macOS)
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - name: Set up Homebrew
         uses: Homebrew/actions/setup-homebrew@main
