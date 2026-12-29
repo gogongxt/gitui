@@ -2,7 +2,7 @@ use asyncgit::{
 	graph::GraphRow,
 	sync::{CommitId, CommitInfo},
 };
-use chrono::{DateTime, Duration, Local, Utc};
+use jiff::Zoned;
 use std::slice::Iter;
 
 #[cfg(feature = "ghemoji")]
@@ -14,7 +14,7 @@ type BoxStr = Box<str>;
 
 pub struct LogEntry {
 	//TODO: cache string representation
-	pub time: DateTime<Local>,
+	pub time: Zoned,
 	//TODO: use tinyvec here
 	pub author: BoxStr,
 	pub msg: BoxStr,
@@ -28,19 +28,7 @@ impl From<CommitInfo> for LogEntry {
 	fn from(c: CommitInfo) -> Self {
 		let hash_short = c.id.get_short_string().into();
 
-		let time = {
-			let date = DateTime::from_timestamp(c.time, 0)
-				.map(|d| d.naive_utc());
-			if date.is_none() {
-				log::error!("error reading commit date: {hash_short} - timestamp: {}",c.time);
-			}
-			DateTime::<Local>::from(
-				DateTime::<Utc>::from_naive_utc_and_offset(
-					date.unwrap_or_default(),
-					Utc,
-				),
-			)
-		};
+		let time = super::local_time(c.time);
 
 		let author = c.author;
 		let msg = c.message;
@@ -61,21 +49,16 @@ impl From<CommitInfo> for LogEntry {
 }
 
 impl LogEntry {
-	pub fn time_to_string(&self, now: DateTime<Local>) -> String {
-		let delta = now - self.time;
-		if delta < Duration::try_minutes(30).unwrap_or_default() {
-			let delta_str = if delta
-				< Duration::try_minutes(1).unwrap_or_default()
-			{
-				"<1m ago".to_string()
-			} else {
-				format!("{:0>2}m ago", delta.num_minutes())
-			};
-			format!("{delta_str: <10}")
-		} else if self.time.date_naive() == now.date_naive() {
-			self.time.format("%T  ").to_string()
+	pub fn time_to_string(&self, now: &Zoned) -> String {
+		let minutes = now.duration_since(&self.time).as_mins();
+		if minutes < 1 {
+			"<1m ago   ".into()
+		} else if minutes < 30 {
+			format!("{minutes:02}m ago   ")
+		} else if self.time.date() == now.date() {
+			self.time.strftime("%T  ").to_string()
 		} else {
-			self.time.format("%Y-%m-%d").to_string()
+			self.time.strftime("%F").to_string()
 		}
 	}
 }
@@ -207,6 +190,33 @@ impl<'a> IntoIterator for &'a ItemBatch {
 #[cfg(test)]
 mod window_tests {
 	use super::*;
+
+	#[test]
+	fn relative_time_uses_elapsed_minutes_and_local_dates(
+	) -> anyhow::Result<()> {
+		let entry = LogEntry {
+			time: "2026-12-29T23:15:04+08:00[+08:00]".parse()?,
+			author: "".into(),
+			msg: "".into(),
+			hash_short: "".into(),
+			id: CommitId::default(),
+			graph: None,
+		};
+		for (secs, expected) in [
+			(-60, "<1m ago   "),
+			(59, "<1m ago   "),
+			(60, "01m ago   "),
+			(1799, "29m ago   "),
+			(1800, "23:15:04  "),
+			(2700, "2026-12-29"),
+		] {
+			let now = entry
+				.time
+				.checked_add(jiff::SignedDuration::from_secs(secs))?;
+			assert_eq!(entry.time_to_string(&now), expected);
+		}
+		Ok(())
+	}
 
 	#[test]
 	fn sliding_window_only_loads_missing_ids_and_keeps_order(

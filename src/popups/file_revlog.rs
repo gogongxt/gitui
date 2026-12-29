@@ -18,7 +18,6 @@ use asyncgit::{
 	},
 	AsyncDiff, AsyncGitNotification, AsyncLog, DiffParams, DiffType,
 };
-use chrono::{DateTime, Local};
 use crossbeam_channel::Sender;
 use crossterm::event::Event;
 use ratatui::{
@@ -275,7 +274,8 @@ impl FileRevlogPopup {
 		)
 	}
 
-	fn get_rows(&self, now: DateTime<Local>) -> Vec<Row<'_>> {
+	fn get_rows(&self) -> Vec<Row<'_>> {
+		let now = crate::components::local_now();
 		self.items
 			.iter()
 			.map(|entry| {
@@ -286,7 +286,7 @@ impl FileRevlogPopup {
 					),
 					Span::raw(" "),
 					Span::styled(
-						entry.time_to_string(now),
+						entry.time_to_string(&now),
 						self.theme.commit_time(false),
 					),
 					Span::raw(" "),
@@ -403,10 +403,8 @@ impl FileRevlogPopup {
 			Constraint::Percentage(100),
 		];
 
-		let now = Local::now();
-
 		let title = self.get_title();
-		let rows = self.get_rows(now);
+		let rows = self.get_rows();
 
 		let table = Table::new(rows, constraints)
 			.column_spacing(1)

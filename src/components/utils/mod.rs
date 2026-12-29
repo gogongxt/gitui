@@ -1,4 +1,5 @@
-use chrono::{DateTime, Local, Utc};
+use jiff::{tz::TimeZone, Timestamp, Zoned};
+use std::sync::LazyLock;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -27,23 +28,28 @@ macro_rules! try_or_popup {
 	};
 }
 
-/// helper func to convert unix time since epoch to formatted time string in local timezone
-pub fn time_to_string(secs: i64, short: bool) -> String {
-	let time = DateTime::<Local>::from(
-		DateTime::<Utc>::from_naive_utc_and_offset(
-			DateTime::from_timestamp(secs, 0)
-				.unwrap_or_default()
-				.naive_utc(),
-			Utc,
-		),
-	);
+// System zone discovery can access the filesystem. Cache the zone,
+// not its current offset: older commits may be on the other side of DST.
+pub(super) static LOCAL_ZONE: LazyLock<TimeZone> =
+	LazyLock::new(TimeZone::system);
 
-	time.format(if short {
-		"%Y-%m-%d"
-	} else {
-		"%Y-%m-%d %H:%M:%S"
-	})
-	.to_string()
+pub fn local_now() -> Zoned {
+	Timestamp::now().to_zoned(LOCAL_ZONE.clone())
+}
+
+fn local_time(secs: i64) -> Zoned {
+	Timestamp::from_second(secs)
+		.unwrap_or_else(|err| {
+			log::error!("invalid Git timestamp {secs}: {err}");
+			Timestamp::UNIX_EPOCH
+		})
+		.to_zoned(LOCAL_ZONE.clone())
+}
+
+pub fn time_to_string(secs: i64, short: bool) -> String {
+	local_time(secs)
+		.strftime(if short { "%F" } else { "%F %T" })
+		.to_string()
 }
 
 #[inline]

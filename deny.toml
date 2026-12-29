@@ -13,10 +13,6 @@ allow = [
 
 [advisories]
 version = 2
-ignore = [
-  # See https://github.com/trishume/syntect/issues/606
-  { id = "RUSTSEC-2025-0141", reason = "Only brought in via syntect" },
-]
 
 [bans]
 multiple-versions = "deny"
@@ -33,10 +29,6 @@ skip-tree = [
   # * `redox_users v0.4.6`
   # * `syntect v5.2.0`
   { name = "thiserror" },
-  # currently needed due to:
-  # * `windows v0.57.0`
-  # * `iana-time-zone v0.1.60`
-  { name = "windows-core" },
   # currently needed due to:
   # * `parking_lot_core v0.9.10`
   # * `filetime v0.2.23`

@@ -4,7 +4,11 @@ mod jumps;
 use self::jumps::{Jumps, Position};
 
 use self::graph::GraphLayout;
-use super::utils::logitems::{ItemBatch, LogEntry};
+use super::utils::{
+	local_now,
+	logitems::{ItemBatch, LogEntry},
+	LOCAL_ZONE,
+};
 use crate::{
 	app::Environment,
 	components::{
@@ -26,10 +30,10 @@ use asyncgit::{
 	graph::GraphRow,
 	sync::{self, checkout_commit, CommitId, LogRefs, RepoPathRef},
 };
-use chrono::{DateTime, Local};
 use crossterm::event::Event;
 use indexmap::IndexSet;
 use itertools::Itertools;
+use jiff::Zoned;
 use ratatui::{
 	layout::{Alignment, Rect},
 	text::{Line, Span},
@@ -79,6 +83,7 @@ impl CommitList {
 		title: &str,
 		show_graph: bool,
 	) -> Self {
+		std::sync::LazyLock::force(&LOCAL_ZONE);
 		Self {
 			repo: env.repo.clone(),
 			items: ItemBatch::default(),
@@ -492,7 +497,7 @@ impl CommitList {
 		e: &'a LogEntry,
 		selected: bool,
 		width: usize,
-		now: DateTime<Local>,
+		now: &Zoned,
 		marked: Option<bool>,
 		graph: &GraphLayout,
 	) -> Line<'a> {
@@ -536,9 +541,9 @@ impl CommitList {
 		txt.push(splitter.clone());
 
 		let (time, author_width) = match width {
-			0..=72 => (e.time.format("%m-%d").to_string(), 8),
+			0..=72 => (e.time.strftime("%m-%d").to_string(), 8),
 			73..=109 => (e.time_to_string(now), 12),
-			_ => (e.time.format("%Y-%m-%d %H:%M:%S").to_string(), 14),
+			_ => (e.time.strftime("%F %T").to_string(), 14),
 		};
 		txt.push(Span::styled(time, style_time));
 		txt.push(splitter.clone());
@@ -636,7 +641,7 @@ impl CommitList {
 	}
 
 	fn get_text(&self, height: usize, width: usize) -> Vec<Line<'_>> {
-		let now = Local::now();
+		let now = local_now();
 		let offset = self.items.index_offset();
 		let top = self.scroll_top.get().max(offset);
 		let view = self.items.iter().skip(top - offset).take(height);
@@ -656,7 +661,7 @@ impl CommitList {
 					entry,
 					index + top == self.selection,
 					width,
-					now,
+					&now,
 					self.is_marked(&entry.id),
 					&graph,
 				)
@@ -1195,10 +1200,10 @@ mod tests {
 				annotation: None,
 			}],
 		);
-		let now = Local::now();
+		let now = local_now();
 		let render = |list: &CommitList, is_mainline| {
 			let entry = LogEntry {
-				time: now,
+				time: now.clone(),
 				author: "小林".into(),
 				msg: "subject".into(),
 				hash_short: "abcdef0".into(),
@@ -1215,7 +1220,7 @@ mod tests {
 			let layout =
 				GraphLayout::new(entry.graph.iter(), false, 100);
 			list.get_entry_to_add(
-				&entry, false, 100, now, None, &layout,
+				&entry, false, 100, &now, None, &layout,
 			)
 			.to_string()
 		};
@@ -1247,7 +1252,7 @@ mod tests {
 	fn only_the_selected_subject_fills_the_row_in_terminal_cells() {
 		let list = CommitList::default();
 		let entry = LogEntry {
-			time: Local::now(),
+			time: local_now(),
 			author: "小林".into(),
 			msg: "组合 e\u{301} 👩‍💻".into(),
 			hash_short: "abcdef0".into(),
@@ -1257,7 +1262,12 @@ mod tests {
 		let graph = GraphLayout::new(entry.graph.iter(), true, 80);
 		let render = |selected| {
 			list.get_entry_to_add(
-				&entry, selected, 80, entry.time, None, &graph,
+				&entry,
+				selected,
+				80,
+				&entry.time,
+				None,
+				&graph,
 			)
 		};
 		assert_eq!(render(true).width(), 80);
