@@ -32,7 +32,29 @@ Notes:
 * rgb colors might not be supported in every terminal.
 * using a color like `yellow` might appear in whatever your terminal/theme defines for `yellow`
 * valid colors can be found in ratatui's [Color](https://docs.rs/ratatui/latest/ratatui/style/enum.Color.html) struct.
-* all customizable theme elements can be found in [`style.rs` in the `impl Default for Theme` block](https://github.com/gitui-org/gitui/blob/master/src/ui/style.rs#L305)
+* all customizable theme elements can be found in [`style.rs` in the `impl Default for Theme` block](src/ui/style.rs)
+
+## Log reference colors
+
+| Label | Theme field | Default |
+| --- | --- | --- |
+| `{HEAD → main}` or detached `{HEAD}` | `head_fg` | `LightCyan` |
+| `{feature}` (another local branch) | `branch_fg` | `LightYellow` |
+| `<v1>` (tag) | `tag_fg` | `LightMagenta` |
+| `[origin/main]`, `[upstream/main]` (remote-tracking branches) | `remote_fg` | `LightGreen` |
+
+The colors apply in both Log views. They stay distinct on the selected row unless a label's color matches `selection_bg`, in which case it uses `selection_fg`. Non-matching search results stay dimmed. Other references such as `[stash]` keep `branch_fg`.
+
+You can override just the colors you need. For example, on a light terminal with a light selection background:
+
+```ron
+(
+    head_fg: Some("#00749e"),
+    branch_fg: Some("#945800"),
+    tag_fg: Some("#9c42ab"),
+    remote_fg: Some("#007245"),
+)
+```
 
 ## Preset Themes
 

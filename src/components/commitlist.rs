@@ -15,8 +15,11 @@ use crate::{
 	queue::{InternalEvent, NeedsUpdate, Queue},
 	strings::{self, symbol},
 	try_or_popup,
-	ui::style::SharedTheme,
-	ui::{calc_scroll_top, draw_scrollbar, Orientation},
+	ui::{
+		calc_scroll_top, draw_scrollbar,
+		style::{LogRefKind, SharedTheme},
+		Orientation,
+	},
 };
 use anyhow::Result;
 use asyncgit::{
@@ -29,7 +32,6 @@ use indexmap::IndexSet;
 use itertools::Itertools;
 use ratatui::{
 	layout::{Alignment, Rect},
-	style::Style,
 	text::{Line, Span},
 	widgets::{Block, Borders, Paragraph},
 	Frame,
@@ -505,26 +507,18 @@ impl CommitList {
 			.as_ref()
 			.is_none_or(|ids| ids.contains(&e.id));
 
-		let (
-			style_hash,
-			style_time,
-			style_author,
-			style_tags,
-			style_branches,
-			style_msg,
-		) = if normal {
-			(
-				theme.commit_hash(selected),
-				theme.commit_time(selected),
-				theme.commit_author(selected),
-				theme.tags(selected),
-				theme.branch(selected, true),
-				theme.text(true, selected),
-			)
-		} else {
-			let s = theme.commit_unhighlighted(selected);
-			(s, s, s, s, s, s)
-		};
+		let (style_hash, style_time, style_author, style_msg) =
+			if normal {
+				(
+					theme.commit_hash(selected),
+					theme.commit_time(selected),
+					theme.commit_author(selected),
+					theme.text(true, selected),
+				)
+			} else {
+				let s = theme.commit_unhighlighted(selected);
+				(s, s, s, s)
+			};
 
 		let splitter = Span::styled(symbol::EMPTY_SPACE, style_msg);
 		if let Some(marked) = marked {
@@ -575,14 +569,17 @@ impl CommitList {
 			}
 		}
 		// Leave room for the subject and its separator, even with many refs on a tip.
-		for (index, (label, style)) in
-			self.labels(e.id, style_branches, style_tags).enumerate()
-		{
+		for (index, (label, kind)) in self.labels(e.id).enumerate() {
 			let budget = message_width.saturating_sub(11);
 			if budget < 6 || (index > 0 && label.width() > budget) {
 				break;
 			}
-			let label = Self::fit_label(label, budget);
+			let label = Self::fit_label(label, kind, budget);
+			let style = if normal {
+				theme.log_ref(kind, selected)
+			} else {
+				style_msg
+			};
 			message_width -= label.width() + 1;
 			txt.push(splitter.clone());
 			txt.push(Span::styled(label, style));
@@ -604,19 +601,22 @@ impl CommitList {
 		Line::from(txt)
 	}
 
-	fn fit_label(label: String, budget: usize) -> String {
+	fn fit_label(
+		label: String,
+		kind: LogRefKind,
+		budget: usize,
+	) -> String {
 		if label.width() <= budget {
 			return label;
 		}
-		let prefix =
-			if label.starts_with("{HEAD → ") || label == "{HEAD}" {
-				if budget < 14 {
-					return "{HEAD}".into();
-				}
-				"{HEAD → "
-			} else {
-				label.graphemes(true).next().unwrap_or_default()
-			};
+		let prefix = if kind == LogRefKind::Head {
+			if budget < 14 {
+				return "{HEAD}".into();
+			}
+			"{HEAD → "
+		} else {
+			label.graphemes(true).next().unwrap_or_default()
+		};
 		let mut remaining = budget.saturating_sub(prefix.width() + 1);
 		if let Some((_, name)) = label.rsplit_once('/') {
 			if name.width() < remaining {
@@ -666,46 +666,46 @@ impl CommitList {
 	fn labels(
 		&self,
 		id: CommitId,
-		branch: Style,
-		tag: Style,
-	) -> impl Iterator<Item = (String, Style)> + '_ {
-		let head = self.refs.head.as_ref().filter(|h| h.id == id);
+	) -> impl Iterator<Item = (String, LogRefKind)> + '_ {
+		let refs = &self.refs;
+		let head = refs.head.as_ref().filter(|h| h.id == id);
 		let active =
 			head.and_then(|h| h.name.strip_prefix("refs/heads/"));
 		let label = head.map(|_| {
-			active.map_or_else(
+			let name = active.map_or_else(
 				|| "{HEAD}".into(),
 				|name| format!("{{HEAD → {name}}}"),
-			)
+			);
+			(name, LogRefKind::Head)
 		});
-		let branches = self
-			.refs
+		let branches = refs
 			.local
 			.get(&id)
 			.into_iter()
 			.flatten()
 			.filter(move |name| Some(name.as_str()) != active)
-			.map(|name| format!("{{{name}}}"));
-		let tags = self
-			.refs
+			.map(|name| (format!("{{{name}}}"), LogRefKind::Local));
+		let tags = refs
 			.tags
 			.get(&id)
 			.into_iter()
 			.flatten()
-			.map(move |t| (format!("<{}>", t.name), tag));
-		let other = self
-			.refs
-			.remote
+			.map(|t| (format!("<{}>", t.name), LogRefKind::Tag));
+		let remotes =
+			refs.remote.get(&id).into_iter().flatten().map(|name| {
+				(format!("[{name}]"), LogRefKind::Remote)
+			});
+		let other = refs
+			.other
 			.get(&id)
 			.into_iter()
 			.flatten()
-			.chain(self.refs.other.get(&id).into_iter().flatten())
-			.map(move |name| (format!("[{name}]"), branch));
+			.map(|name| (format!("[{name}]"), LogRefKind::Other));
 		label
 			.into_iter()
 			.chain(branches)
-			.map(move |name| (name, branch))
 			.chain(tags)
+			.chain(remotes)
 			.chain(other)
 	}
 
@@ -1267,17 +1267,102 @@ mod tests {
 	}
 
 	#[test]
+	fn log_ref_colors_follow_the_ref_kind_on_a_shared_tip() {
+		use ratatui::{buffer::Buffer, style::Color};
+		let mut list = build_commit_list_with_some_commits();
+		let id = list.items.iter().next().unwrap().id;
+		let refs = Arc::get_mut(&mut list.refs).unwrap();
+		refs.head = Some(sync::Head {
+			id,
+			name: "refs/heads/main".into(),
+		});
+		refs.local
+			.insert(id, vec!["main".into(), "origin/local".into()]);
+		refs.tags.insert(
+			id,
+			vec![sync::Tag {
+				name: "v1".into(),
+				annotation: None,
+			}],
+		);
+		refs.remote.insert(
+			id,
+			vec!["origin/main".into(), "lab/topic".into()],
+		);
+		refs.other.insert(id, vec!["stash".into()]);
+		list.highlights = Some(Rc::new([id].into_iter().collect()));
+		for selected in [false, true] {
+			list.selection =
+				list.items.index_offset() + usize::from(!selected);
+			let line = &list.get_text(1, 180)[0];
+			let text = line.to_string();
+			assert!(text.contains(concat!(
+				"{HEAD → main} {origin/local} <v1> ",
+				"[origin/main] [lab/topic] [stash]"
+			)));
+			let mut buffer = Buffer::empty(Rect::new(0, 0, 180, 1));
+			buffer.set_line(0, 0, line, 180);
+			for (label, fg) in [
+				("{HEAD → main}", Color::LightCyan),
+				("{origin/local}", Color::LightYellow),
+				("<v1>", Color::LightMagenta),
+				("[origin/main]", Color::LightGreen),
+				("[lab/topic]", Color::LightGreen),
+				("[stash]", Color::LightYellow),
+			] {
+				let start = text.split_once(label).unwrap().0.width();
+				for x in start..start + label.width() {
+					let cell =
+						&buffer[(u16::try_from(x).unwrap(), 0)];
+					assert_eq!(cell.fg, fg, "{label}");
+					assert_eq!(cell.bg, buffer[(0, 0)].bg, "{label}");
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn detached_and_shortened_head_respect_search_dimming() {
+		let mut list = build_commit_list_with_some_commits();
+		list.show_graph = false;
+		let id = list.items.iter().next().unwrap().id;
+		for name in ["HEAD", "refs/heads/feature/long-name"] {
+			Arc::get_mut(&mut list.refs).unwrap().head =
+				Some(sync::Head {
+					id,
+					name: name.into(),
+				});
+			for dimmed in [false, true] {
+				list.highlights = dimmed.then(Rc::default);
+				let line = &list.get_text(1, 46)[0];
+				let head = line
+					.spans
+					.iter()
+					.find(|s| s.content == "{HEAD}")
+					.unwrap();
+				let expected = if dimmed {
+					list.theme.commit_unhighlighted(false)
+				} else {
+					list.theme.log_ref(LogRefKind::Head, false)
+				};
+				assert_eq!(head.style, expected);
+			}
+		}
+	}
+
+	#[test]
 	fn narrow_labels_keep_head_and_whole_graphemes() {
-		for (label, width, expected) in [
-			("{HEAD → feature/cart}", 10, "{HEAD}"),
-			("{HEAD → main}", 12, "{HEAD}"),
-			("{HEAD → feature/cart}", 14, "{HEAD → …cart}"),
-			("{experiment/wishlist}", 11, "{…wishlist}"),
-			("{experiment/wishlist}", 14, "{…/wishlist}"),
-			("{feature/收藏书单}", 8, "{…书单}"),
+		use LogRefKind::{Head, Local};
+		for (kind, label, width, expected) in [
+			(Head, "{HEAD → feature/cart}", 10, "{HEAD}"),
+			(Head, "{HEAD → main}", 12, "{HEAD}"),
+			(Head, "{HEAD → feature/cart}", 14, "{HEAD → …cart}"),
+			(Local, "{experiment/wishlist}", 11, "{…wishlist}"),
+			(Local, "{experiment/wishlist}", 14, "{…/wishlist}"),
+			(Local, "{feature/收藏书单}", 8, "{…书单}"),
 		] {
 			assert_eq!(
-				CommitList::fit_label(label.into(), width),
+				CommitList::fit_label(label.into(), kind, width),
 				expected
 			);
 		}

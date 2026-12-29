@@ -9,6 +9,15 @@ use struct_patch::Patch;
 
 pub type SharedTheme = Rc<Theme>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogRefKind {
+	Head,
+	Local,
+	Tag,
+	Remote,
+	Other,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Patch)]
 #[patch(attribute(derive(Serialize, Deserialize)))]
 pub struct Theme {
@@ -33,6 +42,10 @@ pub struct Theme {
 	push_gauge_fg: Color,
 	tag_fg: Color,
 	branch_fg: Color,
+	#[serde(default = "Theme::default_head_fg")]
+	head_fg: Color,
+	#[serde(default = "Theme::default_remote_fg")]
+	remote_fg: Color,
 	line_break: String,
 	block_title_focused: Color,
 	syntax: String,
@@ -86,15 +99,33 @@ impl Theme {
 		}
 	}
 
-	pub fn tags(&self, selected: bool) -> Style {
-		Style::default()
-			.fg(self.tag_fg)
-			.add_modifier(Modifier::BOLD)
-			.bg(if selected {
-				self.selection_bg
-			} else {
-				Color::Reset
-			})
+	const fn default_head_fg() -> Color {
+		Color::LightCyan
+	}
+
+	const fn default_remote_fg() -> Color {
+		Color::LightGreen
+	}
+
+	pub fn log_ref(&self, kind: LogRefKind, selected: bool) -> Style {
+		let fg = match kind {
+			LogRefKind::Head => self.head_fg,
+			LogRefKind::Local | LogRefKind::Other => self.branch_fg,
+			LogRefKind::Tag => self.tag_fg,
+			LogRefKind::Remote => self.remote_fg,
+		};
+		let style =
+			Style::default().fg(fg).add_modifier(Modifier::BOLD);
+		if !selected {
+			return style;
+		}
+		// Reset inherits different terminal defaults for ink and background.
+		let style = style.bg(self.selection_bg);
+		if fg != Color::Reset && fg == self.selection_bg {
+			style.fg(self.selection_fg)
+		} else {
+			style
+		}
 	}
 
 	pub fn text(&self, enabled: bool, selected: bool) -> Style {
@@ -354,6 +385,8 @@ impl Default for Theme {
 			push_gauge_fg: Color::Reset,
 			tag_fg: Color::LightMagenta,
 			branch_fg: Color::LightYellow,
+			head_fg: Self::default_head_fg(),
+			remote_fg: Self::default_remote_fg(),
 			line_break: "¶".to_string(),
 			block_title_focused: Color::Reset,
 			// Available themes can be found in:
@@ -368,6 +401,59 @@ mod tests {
 	use super::*;
 	use pretty_assertions::assert_eq;
 	use tempfile::NamedTempFile;
+
+	#[test]
+	fn log_ref_overrides_keep_the_selection_readable() -> Result<()> {
+		let mut file = NamedTempFile::new()?;
+		let patch = r##"(
+			head_fg: Some("#00749e"),
+			remote_fg: Some("Cyan"),
+			selection_bg: Some("Cyan"),
+			selection_fg: Some("Black"),
+		)"##;
+		file.write_all(patch.as_bytes())?;
+		let theme = Theme::init(&file.path().to_path_buf());
+		let head = theme.log_ref(LogRefKind::Head, true);
+		assert_eq!(head.fg, Some(Color::Rgb(0, 116, 158)));
+		assert_eq!(head.bg, Some(Color::Cyan));
+		assert_eq!(theme.branch_fg, Color::LightYellow);
+		assert_eq!(
+			theme.log_ref(LogRefKind::Remote, false).fg,
+			Some(Color::Cyan)
+		);
+		assert_eq!(
+			theme.log_ref(LogRefKind::Remote, true).fg,
+			Some(Color::Black)
+		);
+		assert_eq!(std::fs::read_to_string(file.path())?, patch);
+		Ok(())
+	}
+
+	#[test]
+	fn legacy_full_theme_inherits_new_log_ref_colors() -> Result<()> {
+		let mut file = NamedTempFile::new()?;
+		let old = Theme {
+			branch_fg: Color::Yellow,
+			..Theme::default()
+		};
+		for line in
+			to_string_pretty(&old, PrettyConfig::default())?.lines()
+		{
+			if !line.contains("head_fg:")
+				&& !line.contains("remote_fg:")
+			{
+				writeln!(file, "{line}")?;
+			}
+		}
+		let path = file.path().to_path_buf();
+		for _ in 0..2 {
+			let theme = Theme::init(&path);
+			assert_eq!(theme.branch_fg, Color::Yellow);
+			assert_eq!(theme.head_fg, Color::LightCyan);
+			assert_eq!(theme.remote_fg, Color::LightGreen);
+		}
+		Ok(())
+	}
 
 	#[test]
 	fn test_smoke() {
