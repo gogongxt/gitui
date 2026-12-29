@@ -180,26 +180,16 @@ jobs:
 
       - uses: taiki-e/install-action@nextest
 
-      # qemu runs the cross-compiled aarch64 test binaries; the aarch64 cross
-      # runtime provides the sysroot qemu loads guest libs from; gpgsm is needed
-      # by the x509 signing e2e test (ssh-keygen/gpg/openssl are preinstalled).
-      - name: Install emulation and signing tools
-        run: sudo apt-get update && sudo apt-get install -y qemu-user-static libc6-arm64-cross libgcc-s1-arm64-cross gpgsm
+      - name: Install ARM cross compilers, emulation and signing tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf qemu-user gpgsm
 
       - name: Setup ARM toolchain
         run: |
           rustup target add aarch64-unknown-linux-gnu
           rustup target add armv7-unknown-linux-gnueabihf
           rustup target add arm-unknown-linux-gnueabihf
-
-          curl -o $GITHUB_WORKSPACE/aarch64.tar.xz https://armkeil.blob.core.windows.net/developer/Files/downloads/gnu-a/8.2-2018.08/gcc-arm-8.2-2018.08-x86_64-aarch64-linux-gnu.tar.xz
-          curl -o $GITHUB_WORKSPACE/arm.tar.xz https://armkeil.blob.core.windows.net/developer/Files/downloads/gnu-a/8.2-2018.08/gcc-arm-8.2-2018.08-x86_64-arm-linux-gnueabihf.tar.xz
-
-          tar xf $GITHUB_WORKSPACE/aarch64.tar.xz
-          tar xf $GITHUB_WORKSPACE/arm.tar.xz
-
-          echo "$GITHUB_WORKSPACE/gcc-arm-8.2-2018.08-x86_64-aarch64-linux-gnu/bin" >> $GITHUB_PATH
-          echo "$GITHUB_WORKSPACE/gcc-arm-8.2-2018.08-x86_64-arm-linux-gnueabihf/bin" >> $GITHUB_PATH
 
       - name: Rustup Show
         run: rustup show
@@ -214,7 +204,7 @@ jobs:
       # through to the host, so the signing e2e tests exercise the real tools.
       - name: Run tests (aarch64, emulated)
         env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64-static -L /usr/aarch64-linux-gnu
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -L /usr/aarch64-linux-gnu
         run: make test-linux-arm
 
       - name: Build Release
