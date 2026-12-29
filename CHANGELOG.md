@@ -26,6 +26,10 @@ Jump through history, file trees and diffs with Vim-style shortcuts. Both the de
 * Jump between hunks with `]c` / `[c` and visible files with `]f` / `[f` without leaving Diff. File jumps keep staged and unstaged changes separate.
 * Both delta layouts now show staged stash changes, untracked files saved by `git stash -u` and merge changes that match a later parent. Initial commits also show their diff when `log.showRoot` is off.
 
+### Dependencies
+* Updated `git2`, `libz-sys`, `url` and `serde_json` to address RustSec advisories. Source builds that link against a system libgit2 now require 2.0.x.
+* Switched from Chrono to Jiff for local times. The date formats and the 30-minute cutoff for relative times are unchanged.
+
 ## [v3.2] - 2026-12-25
 
 Log now keeps the current branch easy to follow, even when other branches are ahead or the graph is wider than the terminal.
