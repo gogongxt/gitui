@@ -750,40 +750,38 @@ mod tests {
 		assert_commit_patch(&repo, id, "new.txt", "+untracked")
 	}
 
-	/// `git diff <path>` for a deleted file used to fail with an
-	/// "ambiguous argument" error because the path was passed
-	/// without a `--` separator. The fix adds `--` so the diff is
-	/// produced correctly.
-	#[test]
-	fn run_delta_deleted_workdir() {
-		// Skip if `delta` binary is not on PATH.
-		if std::process::Command::new("delta")
-			.arg("--version")
-			.stdout(std::process::Stdio::null())
-			.stderr(std::process::Stdio::null())
-			.status()
-			.is_err()
-		{
-			eprintln!("skipping: delta binary not on PATH");
-			return;
-		}
+	fn assert_deleted_patch(
+		repo: &RepoPath,
+		file: &str,
+		kind: asyncgit::DiffType,
+	) -> anyhow::Result<()> {
+		use asyncgit::sync;
 
-		let (_td, repo_path, file) = setup_deleted_workdir();
-		let diff = asyncgit::sync::diff::get_diff(
-			&repo_path, &file, false, None,
+		let staged = matches!(kind, asyncgit::DiffType::Stage);
+		let diff = sync::diff::get_diff(repo, file, staged, None)?;
+		let params = make_params(file, kind);
+		let work_dir = sync::utils::repo_work_dir(repo)?;
+		let patch = super::git_patch(repo, &work_dir, &params, &diff)
+			.expect("git patch for a deleted file");
+		assert!(String::from_utf8(patch)?
+			.lines()
+			.any(|l| l == "-line3"));
+		if which::which("delta").is_ok() {
+			let rendered = run_delta(repo, &params, &diff)
+				.expect("render deleted file");
+			assert!(!rendered.lines.is_empty());
+		}
+		Ok(())
+	}
+
+	#[test]
+	fn run_delta_deleted_workdir() -> anyhow::Result<()> {
+		let (_td, repo, file) = setup_deleted_workdir();
+		assert_deleted_patch(
+			&repo,
+			&file,
+			asyncgit::DiffType::WorkDir,
 		)
-		.expect("read diff");
-		let params = make_params(&file, asyncgit::DiffType::WorkDir);
-		let result = run_delta(&repo_path, &params, &diff);
-		assert!(
-			result.is_some(),
-			"run_delta should produce output for a deleted workdir file"
-		);
-		let processed = result.unwrap();
-		assert!(
-			!processed.lines.is_empty(),
-			"delta output should not be empty for a deleted workdir file"
-		);
 	}
 
 	#[test]
@@ -815,43 +813,13 @@ mod tests {
 	}
 
 	#[test]
-	fn run_delta_deleted_stage() {
-		if std::process::Command::new("delta")
-			.arg("--version")
-			.stdout(std::process::Stdio::null())
-			.stderr(std::process::Stdio::null())
-			.status()
-			.is_err()
-		{
-			eprintln!("skipping: delta binary not on PATH");
-			return;
-		}
-
-		let (td, repo_path, file) = setup_deleted_workdir();
-
-		// stage the deletion via `git rm` (the workdir file is already
-		// gone, which is exactly the scenario that used to break).
+	fn run_delta_deleted_stage() -> anyhow::Result<()> {
+		let (td, repo, file) = setup_deleted_workdir();
 		let status = std::process::Command::new("git")
 			.args(["rm", "--cached", &file])
 			.current_dir(td.path())
-			.status()
-			.unwrap();
+			.status()?;
 		assert!(status.success(), "git rm --cached should succeed");
-
-		let diff = asyncgit::sync::diff::get_diff(
-			&repo_path, &file, true, None,
-		)
-		.expect("read diff");
-		let params = make_params(&file, asyncgit::DiffType::Stage);
-		let result = run_delta(&repo_path, &params, &diff);
-		assert!(
-			result.is_some(),
-			"run_delta should produce output for a deleted staged file"
-		);
-		let processed = result.unwrap();
-		assert!(
-			!processed.lines.is_empty(),
-			"delta output should not be empty for a deleted staged file"
-		);
+		assert_deleted_patch(&repo, &file, asyncgit::DiffType::Stage)
 	}
 }
