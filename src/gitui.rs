@@ -271,8 +271,12 @@ mod tests {
 		assert!(type_keys(&mut gitui, "6")?.contains("┌Reflog "));
 		assert!(type_keys(&mut gitui, "gt")?.contains("┌Reflog "));
 		assert!(type_keys(&mut gitui, "1")?.contains("┌Unstaged"));
-		let branches = type_keys(&mut gitui, "b")?;
-		assert!(branches.contains("┏Branches"));
+		let input = "ggGghgtgTzzztzb]m[c''nNza";
+		assert!(type_keys(&mut gitui, "b")?.contains("╭ Branches"));
+		assert!(type_keys(&mut gitui, input)?.contains(input));
+		gitui.input_event(KeyCode::Esc, KeyModifiers::NONE);
+		let branches = type_keys(&mut gitui, "b ")?;
+		assert!(branches.contains(" Actions "));
 		assert_eq!(type_keys(&mut gitui, "g")?, branches);
 		let later = std::time::Instant::now()
 			+ std::time::Duration::from_millis(500);
@@ -283,8 +287,167 @@ mod tests {
 		assert!(!hint.contains("[gt]"));
 		assert_eq!(type_keys(&mut gitui, "t")?, branches);
 		type_keys(&mut gitui, "c")?;
-		let input = "ggGghgtgTzzztzb]m[c''nNza";
 		assert!(type_keys(&mut gitui, input)?.contains(input));
+		Ok(())
+	}
+
+	#[test]
+	fn ref_pickers_open_on_every_tab() -> anyhow::Result<()> {
+		let (dir, _repo) = git2_testing::repo_init();
+		let mut gitui = test_app(
+			dir.path().to_owned().into(),
+			&KeyConfig::default(),
+		);
+		let mut terminal = Terminal::new(TestBackend::new(68, 14))?;
+		for tab in '1'..='6' {
+			gitui.input_event(KeyCode::Char(tab), KeyModifiers::NONE);
+			gitui
+				.input_event(KeyCode::Char('T'), KeyModifiers::SHIFT);
+			gitui.draw(&mut terminal)?;
+			assert!(!terminal
+				.backend()
+				.to_string()
+				.contains("╭ Tags"));
+			for (key, title) in [('b', "╭ Branches"), ('t', "╭ Tags")]
+			{
+				gitui.input_event(
+					KeyCode::Char(key),
+					KeyModifiers::NONE,
+				);
+				gitui.draw(&mut terminal)?;
+				let view = terminal.backend().to_string();
+				assert!(view.contains(title), "tab {tab}: {view}");
+				assert!(view.contains("Actions [Space]"));
+				gitui.input_event(KeyCode::Esc, KeyModifiers::NONE);
+			}
+		}
+		Ok(())
+	}
+
+	#[test]
+	fn ref_pickers_float_over_the_current_tab() -> anyhow::Result<()>
+	{
+		let (dir, _repo) = git2_testing::repo_init();
+		let mut gitui = test_app(
+			dir.path().to_owned().into(),
+			&KeyConfig::default(),
+		);
+		for (w, h) in [(68, 14), (90, 24), (113, 31), (240, 72)] {
+			let mut term = Terminal::new(TestBackend::new(w, h))?;
+			gitui.draw(&mut term)?;
+			let status = term.backend().buffer()[(0, 2)].clone();
+			assert_eq!(status.symbol(), "┌");
+			for key in ['b', 't'] {
+				gitui.input_event(
+					KeyCode::Char(key),
+					KeyModifiers::NONE,
+				);
+				gitui.draw(&mut term)?;
+				let buf = term.backend().buffer();
+				let corner = |symbol: &str| {
+					buf.area()
+						.positions()
+						.find(|&pos| buf[pos].symbol() == symbol)
+						.expect("missing picker corner")
+				};
+				let start = corner("╭");
+				let end = corner("╯");
+				assert!(start.x >= 3 && start.y >= 2);
+				assert!(start.x.abs_diff(w - end.x - 1) <= 1);
+				assert!(start.y.abs_diff(h - end.y - 1) <= 1);
+				assert!(
+					end.x - start.x < 136 && end.y - start.y < 38
+				);
+				if start.y > 2 {
+					assert!(term
+						.backend()
+						.to_string()
+						.contains("┌Unstaged"));
+				}
+				assert_eq!(buf[(0, 2)].symbol(), status.symbol());
+				assert_eq!(
+					Some(buf[(0, 2)].fg),
+					Theme::default().block(false).fg
+				);
+				assert_ne!(buf[start].fg, buf[(0, 2)].fg);
+				gitui.input_event(KeyCode::Esc, KeyModifiers::NONE);
+				gitui.draw(&mut term)?;
+				assert_eq!(term.backend().buffer()[(0, 2)], status);
+			}
+		}
+		Ok(())
+	}
+
+	#[test]
+	fn create_tag_uses_log_selection_or_status_head(
+	) -> anyhow::Result<()> {
+		let (dir, repo) = git2_testing::repo_init();
+		let parent = repo.head()?.peel_to_commit()?;
+		let sig = repo.signature()?;
+		let head = repo.commit(
+			Some("HEAD"),
+			&sig,
+			&sig,
+			"second",
+			&parent.tree()?,
+			&[&parent],
+		)?;
+		let mut gitui = test_app(
+			dir.path().to_owned().into(),
+			&KeyConfig::default(),
+		);
+		gitui.input_event(KeyCode::Char('2'), KeyModifiers::NONE);
+		gitui.wait_for_async_git_notification(
+			AsyncGitNotification::Log,
+		);
+		gitui.update();
+		gitui.input_event(KeyCode::End, KeyModifiers::NONE);
+		for (name, target) in [("log", parent.id()), ("status", head)]
+		{
+			for c in format!("t c{name}").chars() {
+				gitui.input_event(
+					KeyCode::Char(c),
+					KeyModifiers::NONE,
+				);
+			}
+			gitui.input_event(KeyCode::Enter, KeyModifiers::NONE);
+			assert_eq!(
+				repo.refname_to_id(&format!("refs/tags/{name}"))?,
+				target
+			);
+			assert_eq!(repo.head()?.target(), Some(head));
+			gitui.input_event(KeyCode::Esc, KeyModifiers::NONE);
+			gitui.input_event(KeyCode::Char('1'), KeyModifiers::NONE);
+		}
+		Ok(())
+	}
+
+	#[test]
+	fn duplicate_tag_error_keeps_the_name_editable(
+	) -> anyhow::Result<()> {
+		let (dir, repo) = git2_testing::repo_init();
+		let head = repo.head()?.peel_to_commit()?;
+		repo.tag_lightweight("v1", head.as_object(), false)?;
+		let mut gitui = test_app(
+			dir.path().to_owned().into(),
+			&KeyConfig::default(),
+		);
+		for c in "t cv1".chars() {
+			gitui.input_event(KeyCode::Char(c), KeyModifiers::NONE);
+		}
+		gitui.input_event(KeyCode::Enter, KeyModifiers::NONE);
+		for (w, h) in [(105, 25), (68, 14), (46, 16)] {
+			let mut terminal = Terminal::new(TestBackend::new(w, h))?;
+			gitui.draw(&mut terminal)?;
+			assert!(terminal
+				.backend()
+				.to_string()
+				.contains("tag error:"));
+		}
+		gitui.input_event(KeyCode::Esc, KeyModifiers::NONE);
+		gitui.input_event(KeyCode::Char('a'), KeyModifiers::NONE);
+		gitui.input_event(KeyCode::Enter, KeyModifiers::NONE);
+		assert_eq!(repo.refname_to_id("refs/tags/v1a")?, head.id());
 		Ok(())
 	}
 

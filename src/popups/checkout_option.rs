@@ -2,7 +2,7 @@ use crate::components::{
 	visibility_blocking, CommandBlocking, CommandInfo, Component,
 	DrawableComponent, EventState,
 };
-use crate::queue::{InternalEvent, NeedsUpdate};
+use crate::queue::InternalEvent;
 use crate::strings::CheckoutOptions;
 use crate::try_or_popup;
 use crate::{
@@ -80,6 +80,7 @@ impl CheckoutOptionPopup {
 	pub fn open(&mut self, branch: BranchInfo) -> Result<()> {
 		self.show()?;
 
+		self.option = CheckoutOptions::KeepLocalChanges;
 		self.branch = Some(branch);
 
 		Ok(())
@@ -108,8 +109,7 @@ impl CheckoutOptionPopup {
 			}
 		}
 
-		self.queue.push(InternalEvent::Update(NeedsUpdate::ALL));
-		self.queue.push(InternalEvent::SelectBranch);
+		self.queue.push(InternalEvent::BranchCheckedOut);
 		self.hide();
 
 		Ok(())

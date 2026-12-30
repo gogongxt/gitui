@@ -67,6 +67,7 @@ pub struct Revlog {
 	list: CommitList,
 	git_log: AsyncLog,
 	search: LogSearch,
+	ref_target: Option<CommitId>,
 	queue: Queue,
 	visible: bool,
 	key_config: SharedKeyConfig,
@@ -89,6 +90,7 @@ impl Revlog {
 				None,
 			),
 			search: LogSearch::Off,
+			ref_target: None,
 			visible: false,
 			key_config: env.key_config.clone(),
 			sender: env.sender_git.clone(),
@@ -125,6 +127,8 @@ impl Revlog {
 		} else {
 			LogScope::Head
 		};
+		// A walk may finish between taking a batch and checking the target.
+		let pending = self.git_log.is_pending();
 		let batch = self.git_log.extract_window(scope)?;
 		if let Some(refs) = batch.refs {
 			self.cancel_search();
@@ -132,6 +136,18 @@ impl Revlog {
 			self.list.replace_log(refs, batch.commits, batch.preview);
 		} else {
 			self.list.refresh_extend_data(batch.commits);
+		}
+
+		if let Some(id) = self.ref_target.take() {
+			if let Err(error) = self.list.select_commit(id) {
+				if pending {
+					self.ref_target = Some(id);
+				} else {
+					self.queue.push(InternalEvent::ShowErrorMsg(
+						error.to_string(),
+					));
+				}
+			}
 		}
 
 		if self.list.is_graph_visible() && !self.list.is_graph_ready()
@@ -220,7 +236,7 @@ impl Revlog {
 			&& self.list.can_go_forward()
 	}
 
-	fn selected_commit(&self) -> Option<CommitId> {
+	pub fn selected_commit(&self) -> Option<CommitId> {
 		self.list.selected_entry().map(|e| e.id)
 	}
 
@@ -234,6 +250,17 @@ impl Revlog {
 	///
 	pub fn select_commit(&mut self, id: CommitId) -> Result<()> {
 		self.list.select_commit(id)
+	}
+
+	/// A ref may live outside the current branch or in a later walk batch.
+	pub fn show_ref(&mut self, id: CommitId) -> Result<()> {
+		if self.list.select_commit(id).is_err() {
+			if !self.list.is_graph_visible() {
+				self.list.toggle_graph();
+			}
+			self.ref_target = Some(id);
+		}
+		self.update_view()
 	}
 
 	fn revert_commit(&self) -> Result<()> {
@@ -489,6 +516,7 @@ impl Component for Revlog {
 	}
 
 	fn navigate(&mut self, action: Navigation) -> Result<()> {
+		self.ref_target = None;
 		let target = match action {
 			Navigation::NextMainline => {
 				Some((LogLandmark::Mainline, true))
@@ -527,6 +555,7 @@ impl Component for Revlog {
 	fn event(&mut self, ev: &Event) -> Result<EventState> {
 		if self.visible {
 			if let Event::Key(key) = ev {
+				self.ref_target = None;
 				// Even a search with no other match owns `p` (Push Tags).
 				if let Some(forward) = self.match_direction(key) {
 					if self.list.jump_match(forward) {
@@ -614,29 +643,10 @@ impl Component for Revlog {
 					return Ok(EventState::Consumed);
 				} else if key_match(
 					k,
-					self.key_config.keys.log_tag_commit,
-				) {
-					return self.selected_commit().map_or(
-						Ok(EventState::NotConsumed),
-						|id| {
-							self.queue
-								.push(InternalEvent::TagCommit(id));
-							Ok(EventState::Consumed)
-						},
-					);
-				} else if key_match(
-					k,
 					self.key_config.keys.move_right,
 				) && self.commit_details.is_visible()
 				{
 					self.inspect_commit();
-					return Ok(EventState::Consumed);
-				} else if key_match(
-					k,
-					self.key_config.keys.select_branch,
-				) && !self.is_search_pending()
-				{
-					self.queue.push(InternalEvent::SelectBranch);
 					return Ok(EventState::Consumed);
 				} else if key_match(
 					k,
@@ -668,9 +678,6 @@ impl Component for Revlog {
 							Ok(EventState::Consumed)
 						},
 					);
-				} else if key_match(k, self.key_config.keys.tags) {
-					self.queue.push(InternalEvent::Tags);
-					return Ok(EventState::Consumed);
 				} else if key_match(
 					k,
 					self.key_config.keys.log_reset_commit,
@@ -789,14 +796,6 @@ impl Component for Revlog {
 		));
 
 		out.push(CommandInfo::new(
-			strings::commands::open_branch_select_popup(
-				&self.key_config,
-			),
-			true,
-			(self.visible && !self.is_search_pending()) || force_all,
-		));
-
-		out.push(CommandInfo::new(
 			strings::commands::compare_with_head(&self.key_config),
 			self.list.marked_count() == 1,
 			(self.visible
@@ -816,7 +815,6 @@ impl Component for Revlog {
 
 		for command in [
 			strings::commands::copy_hash,
-			strings::commands::log_tag_commit,
 			strings::commands::log_checkout_commit,
 		] {
 			out.push(CommandInfo::new(
@@ -825,12 +823,6 @@ impl Component for Revlog {
 				self.visible || force_all,
 			));
 		}
-
-		out.push(CommandInfo::new(
-			strings::commands::open_tags_popup(&self.key_config),
-			true,
-			self.visible || force_all,
-		));
 
 		let push = (&self.key_config.keys.push).into();
 		out.push(CommandInfo::new(
@@ -868,6 +860,7 @@ impl Component for Revlog {
 
 	fn hide(&mut self) {
 		self.visible = false;
+		self.ref_target = None;
 		self.git_log.set_background();
 	}
 

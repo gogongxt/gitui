@@ -1,7 +1,7 @@
 use crate::components::{
 	visibility_blocking, CommandBlocking, CommandInfo, Component,
-	DrawableComponent, EventState, FuzzyFinderTarget, InputType,
-	ScrollType, TextInputComponent,
+	DrawableComponent, EventState, InputType, ScrollType,
+	TextInputComponent,
 };
 use crate::{
 	app::Environment,
@@ -34,7 +34,6 @@ pub struct FuzzyFindPopup {
 	selected_index: Option<usize>,
 	filtered: Vec<(usize, Vec<usize>)>,
 	key_config: SharedKeyConfig,
-	target: Option<FuzzyFinderTarget>,
 }
 
 impl FuzzyFindPopup {
@@ -56,7 +55,6 @@ impl FuzzyFindPopup {
 			selected_index: None,
 			key_config: env.key_config.clone(),
 			selection: 0,
-			target: None,
 		}
 	}
 
@@ -115,29 +113,18 @@ impl FuzzyFindPopup {
 			self.selected_index = selection;
 
 			if let Some(idx) = self.selected_index {
-				if let Some(target) = self.target {
-					self.queue.push(
-						InternalEvent::FuzzyFinderChanged(
-							idx,
-							self.contents[idx].clone(),
-							target,
-						),
-					);
-				}
+				self.queue.push(InternalEvent::FuzzyFinderChanged(
+					self.contents[idx].clone(),
+				));
 			}
 		}
 	}
 
-	pub fn open(
-		&mut self,
-		contents: Vec<String>,
-		target: FuzzyFinderTarget,
-	) -> Result<()> {
+	pub fn open(&mut self, contents: Vec<String>) -> Result<()> {
 		self.show()?;
 		self.find_text.show()?;
 		self.find_text.set_text(String::new());
 		self.query = None;
-		self.target = Some(target);
 		if self.contents != contents {
 			self.contents = contents;
 		}

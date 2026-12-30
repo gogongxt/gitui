@@ -61,7 +61,8 @@ pub use commit_filter::{
 pub use commit_revert::{commit_revert, revert_commit, revert_head};
 pub(crate) use commits_info::get_commits_info_from_repo;
 pub use commits_info::{
-	get_commit_info, get_commits_info, CommitId, CommitInfo,
+	get_commit_info, get_commits_info, ref_history, CommitId,
+	CommitInfo, RefCommit,
 };
 pub use config::{
 	get_config_string, untracked_files_config,
@@ -108,8 +109,8 @@ pub use submodules::{
 	SubmoduleInfo, SubmoduleParentInfo, SubmoduleStatus,
 };
 pub use tags::{
-	delete_tag, get_tags, get_tags_with_metadata, CommitTags, Tag,
-	TagWithMetadata, Tags,
+	checkout_tag, delete_tag, get_tags, get_tags_with_metadata,
+	CommitTags, Tag, TagWithMetadata, Tags,
 };
 pub use tree::{tree_file_content, tree_files, TreeFile};
 pub use utils::{

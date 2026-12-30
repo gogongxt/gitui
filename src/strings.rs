@@ -664,6 +664,7 @@ pub mod commands {
 	static CMD_GROUP_STASHES: &str = "-- Stashes --";
 	static CMD_GROUP_LOG: &str = "-- Log --";
 	static CMD_GROUP_BRANCHES: &str = "-- Branches --";
+	static CMD_GROUP_TAGS: &str = "-- Tags --";
 
 	pub fn navigation_sequence(
 		keys: &str,
@@ -773,11 +774,79 @@ pub mod commands {
 	pub fn find_branch(key_config: &SharedKeyConfig) -> CommandText {
 		CommandText::new(
 			format!(
-				"Find [{}]",
+				"Filter [{}]",
 				key_config.get_hint(key_config.keys.branch_find)
 			),
-			"find branch in list",
-			CMD_GROUP_GENERAL,
+			"edit the branch or tag filter in actions mode",
+			CMD_GROUP_BRANCHES,
+		)
+	}
+
+	pub fn ref_actions(
+		config: &SharedKeyConfig,
+		actions: bool,
+	) -> CommandText {
+		let label = if actions { "Search" } else { "Actions" };
+		let key = config.keys.ref_actions;
+		let hint = if key.code == crossterm::event::KeyCode::Char(' ')
+			&& key.modifiers.is_empty()
+		{
+			"Space".to_owned()
+		} else {
+			config.get_hint(key)
+		};
+		CommandText::new(
+			format!("{label} [{hint}]"),
+			"switch between typing and branch/tag actions",
+			CMD_GROUP_BRANCHES,
+		)
+	}
+
+	pub fn ref_move(config: &SharedKeyConfig) -> CommandText {
+		CommandText::new(
+			format!(
+				"Move [{} {}]",
+				config.get_hint(config.keys.ref_prev),
+				config.get_hint(config.keys.ref_next)
+			),
+			"move through filtered branches or tags",
+			CMD_GROUP_BRANCHES,
+		)
+	}
+
+	pub fn ref_preview(config: &SharedKeyConfig) -> CommandText {
+		CommandText::new(
+			format!(
+				"Preview [{} {}]",
+				config.get_hint(config.keys.ref_preview_up),
+				config.get_hint(config.keys.ref_preview_down)
+			),
+			"page up or down in the branch or tag history preview",
+			CMD_GROUP_BRANCHES,
+		)
+	}
+
+	pub fn checkout_tag(config: &SharedKeyConfig) -> CommandText {
+		CommandText::new(
+			format!(
+				"Checkout [{}]",
+				config.get_hint(config.keys.enter)
+			),
+			"check out the selected tag (detached HEAD)",
+			CMD_GROUP_TAGS,
+		)
+	}
+
+	pub fn check_remote_tags(
+		config: &SharedKeyConfig,
+	) -> CommandText {
+		CommandText::new(
+			format!(
+				"Check remote [{}]",
+				config.get_hint(config.keys.fetch)
+			),
+			"mark tags missing from the remote with ↑",
+			CMD_GROUP_TAGS,
 		)
 	}
 	pub fn toggle_tabs_direct(
@@ -952,7 +1021,7 @@ pub mod commands {
 				key_config.get_hint(key_config.keys.push),
 			),
 			"push tags to remote",
-			CMD_GROUP_LOG,
+			CMD_GROUP_TAGS,
 		)
 	}
 	pub fn toggle_option(
@@ -976,7 +1045,7 @@ pub mod commands {
 				key_config.get_hint(key_config.keys.move_right),
 			),
 			"show tag annotation",
-			CMD_GROUP_LOG,
+			CMD_GROUP_TAGS,
 		)
 	}
 	pub fn diff_hunk_next(
@@ -1789,11 +1858,11 @@ pub mod commands {
 	) -> CommandText {
 		CommandText::new(
 			format!(
-				"Tag [{}]",
+				"Create [{}]",
 				key_config.get_hint(key_config.keys.log_tag_commit),
 			),
-			"tag commit",
-			CMD_GROUP_LOG,
+			"create a tag at the selected Log commit or HEAD",
+			CMD_GROUP_TAGS,
 		)
 	}
 	pub fn log_checkout_commit(
@@ -1955,7 +2024,7 @@ pub mod commands {
 				}),
 			),
 			"tag commit",
-			CMD_GROUP_LOG,
+			CMD_GROUP_TAGS,
 		)
 	}
 
@@ -1968,7 +2037,7 @@ pub mod commands {
 				key_config.get_hint(key_config.keys.tag_annotate),
 			),
 			"annotate tag",
-			CMD_GROUP_LOG,
+			CMD_GROUP_TAGS,
 		)
 	}
 
@@ -2120,7 +2189,7 @@ pub mod commands {
 				"Branches [{}]",
 				key_config.get_hint(key_config.keys.select_branch),
 			),
-			"open branch popup",
+			"browse and filter local or remote branches",
 			CMD_GROUP_BRANCHES,
 		)
 	}
@@ -2133,8 +2202,8 @@ pub mod commands {
 				"Tags [{}]",
 				key_config.get_hint(key_config.keys.tags),
 			),
-			"open tags popup",
-			CMD_GROUP_GENERAL,
+			"browse and filter tags",
+			CMD_GROUP_TAGS,
 		)
 	}
 	pub fn delete_tag_popup(
@@ -2146,17 +2215,17 @@ pub mod commands {
 				key_config.get_hint(key_config.keys.delete_tag),
 			),
 			"delete a tag",
-			CMD_GROUP_GENERAL,
+			CMD_GROUP_TAGS,
 		)
 	}
 	pub fn select_tag(key_config: &SharedKeyConfig) -> CommandText {
 		CommandText::new(
 			format!(
-				"Select commit [{}]",
+				"Show in Log [{}]",
 				key_config.get_hint(key_config.keys.select_tag),
 			),
-			"Select commit in revlog",
-			CMD_GROUP_LOG,
+			"jump to the tag in Log without checking it out",
+			CMD_GROUP_TAGS,
 		)
 	}
 

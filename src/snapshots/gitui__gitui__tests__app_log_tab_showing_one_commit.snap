@@ -14,4 +14,4 @@ snapshot_kind: text
 "│                                                                                        ║"
 "│                                                                                        ║"
 "└────────────────────────────────────────────────────────────────────────────────────────┘"
-"Scroll [↑↓] Mark [˽] Toggle Graph [⌥p] HEAD [⌥h/gh] Details [⏎] Branches [b]      more [.]"
+"Branches [b] Tags [t] Scroll [↑↓] Mark [˽] Toggle Graph [⌥p] HEAD [⌥h/gh]         more [.]"

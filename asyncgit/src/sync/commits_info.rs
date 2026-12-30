@@ -145,6 +145,46 @@ pub struct CommitInfo {
 	pub parents: SmallVec<[CommitId; 2]>,
 }
 
+/// A single line of history for a branch or tag, using the committer
+/// and committer date (like `git log --format='%h %cd %cn %s'`).
+#[derive(Debug)]
+pub struct RefCommit {
+	///
+	pub id: CommitId,
+	///
+	pub time: i64,
+	///
+	pub committer: String,
+	///
+	pub subject: String,
+}
+
+/// Walk from an already resolved tip, without sorting the entire graph.
+pub fn ref_history(
+	repo_path: &RepoPath,
+	tip: CommitId,
+	limit: usize,
+) -> Result<Vec<RefCommit>> {
+	let repo = repo(repo_path)?;
+	let mut walk = repo.revwalk()?;
+	walk.push(tip.into())?;
+	walk.take(limit)
+		.map(|id| {
+			let commit = repo.find_commit(id?)?;
+			let committer = commit.committer();
+			Ok(RefCommit {
+				id: commit.id().into(),
+				time: commit.time().seconds(),
+				committer: String::from_utf8_lossy(
+					committer.name_bytes(),
+				)
+				.into_owned(),
+				subject: get_message(&commit, Some(256)),
+			})
+		})
+		.collect()
+}
+
 ///
 pub fn get_commits_info(
 	repo_path: &RepoPath,
@@ -160,6 +200,16 @@ pub fn get_commits_info(
 	)
 }
 
+pub(super) fn author_name(
+	commit: &git2::Commit<'_>,
+	mailmap: &git2::Mailmap,
+) -> String {
+	get_author_of_commit(commit, mailmap)
+		.name()
+		.unwrap_or("<unknown>")
+		.to_owned()
+}
+
 pub fn get_commits_info_from_repo(
 	repo: &git2::Repository,
 	ids: &[CommitId],
@@ -171,13 +221,7 @@ pub fn get_commits_info_from_repo(
 		.map(|id| {
 			let c = repo.find_commit((*id).into())?;
 			let message = get_message(&c, Some(message_length_limit));
-			let author = get_author_of_commit(&c, &mailmap)
-				.name()
-				.ok()
-				.map_or_else(
-					|| String::from("<unknown>"),
-					String::from,
-				);
+			let author = author_name(&c, &mailmap);
 			Ok(CommitInfo {
 				message,
 				author,
@@ -286,6 +330,39 @@ mod tests {
 			let id = CommitId::from(git2::Oid::from_bytes(&bytes)?);
 			assert_eq!(state.hash_one(id), state.hash_one(&bytes));
 		}
+		Ok(())
+	}
+
+	#[test]
+	fn ref_history_uses_the_selected_tip_and_committer() -> Result<()>
+	{
+		let (dir, repo) = crate::sync::tests::repo_init()?;
+		let path = dir.path().to_owned().into();
+		let parent = repo.head()?.peel_to_commit()?;
+		let sig = git2::Signature::new(
+			"提交者",
+			"test@example.com",
+			&git2::Time::new(1234, 0),
+		)?;
+		let tip = repo
+			.commit(
+				None,
+				&repo.signature()?,
+				&sig,
+				"subject\n\nbody",
+				&parent.tree()?,
+				&[&parent],
+			)?
+			.into();
+		let rows = super::ref_history(&path, tip, 1)?;
+		assert_eq!(rows.len(), 1);
+		assert_eq!(rows[0].id, tip);
+		assert_eq!(rows[0].subject, "subject");
+		assert_eq!(rows[0].committer, "提交者");
+		assert_eq!(rows[0].time, 1234);
+		let rows = super::ref_history(&path, tip, 80)?;
+		assert_eq!(rows.len(), 2);
+		assert_eq!(rows[1].id, parent.id().into());
 		Ok(())
 	}
 

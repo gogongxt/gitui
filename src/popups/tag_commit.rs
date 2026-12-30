@@ -86,10 +86,9 @@ impl Component for TagCommitPopup {
 				{
 					try_or_popup!(self, "tag error:", self.tag());
 					return Ok(EventState::Consumed);
-				} else if key_match(
-					e,
-					self.key_config.keys.tag_annotate,
-				) && self.is_valid_tag()
+				} else if !is_annotation_mode
+					&& key_match(e, self.key_config.keys.tag_annotate)
+					&& self.is_valid_tag()
 				{
 					self.start_annotate_mode();
 					return Ok(EventState::Consumed);
@@ -113,7 +112,12 @@ impl Component for TagCommitPopup {
 	fn show(&mut self) -> Result<()> {
 		self.mode = Mode::Name;
 		self.input.set_input_type(InputType::Singleline);
-		self.input.set_title(strings::tag_popup_name_title());
+		let mut title = strings::tag_popup_name_title();
+		if let Some(id) = self.commit_id {
+			title.push_str(" · ");
+			title.push_str(&id.get_short_string());
+		}
+		self.input.set_title(title);
 		self.input.set_default_msg(strings::tag_popup_name_msg());
 		self.input.show()?;
 
@@ -142,6 +146,7 @@ impl TagCommitPopup {
 
 	///
 	pub fn open(&mut self, id: CommitId) -> Result<()> {
+		self.input.clear();
 		self.commit_id = Some(id);
 		self.show()?;
 
@@ -174,32 +179,17 @@ impl TagCommitPopup {
 		let (tag_name, tag_annotation) = self.tag_info();
 
 		if let Some(commit_id) = self.commit_id {
-			let result = sync::tag_commit(
+			sync::tag_commit(
 				&self.repo.borrow(),
 				&commit_id,
 				&tag_name,
 				tag_annotation.as_deref(),
-			);
-			match result {
-				Ok(_) => {
-					self.input.clear();
-					self.hide();
-
-					self.queue.push(InternalEvent::Update(
-						NeedsUpdate::ALL,
-					));
-				}
-				Err(e) => {
-					// go back to tag name if something goes wrong
-					self.input.set_text(tag_name);
-					self.hide();
-
-					log::error!("e: {e}");
-					self.queue.push(InternalEvent::ShowErrorMsg(
-						format!("tag error:\n{e}"),
-					));
-				}
-			}
+			)?;
+			self.input.clear();
+			self.hide();
+			self.queue.push(InternalEvent::Update(
+				NeedsUpdate::ALL | NeedsUpdate::TAGS,
+			));
 		}
 
 		Ok(())

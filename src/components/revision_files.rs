@@ -1,7 +1,7 @@
 use super::{
 	utils::scroll_vertical::VerticalScroll, CommandBlocking,
 	CommandInfo, Component, DrawableComponent, EventState,
-	FuzzyFinderTarget, SyntaxTextComponent,
+	SyntaxTextComponent,
 };
 use crate::{
 	app::Environment,
@@ -247,7 +247,6 @@ impl RevisionFilesComponent {
 							.to_string()
 					})
 					.collect(),
-				FuzzyFinderTarget::Files,
 			));
 		}
 	}

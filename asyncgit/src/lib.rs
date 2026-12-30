@@ -130,6 +130,8 @@ pub enum AsyncGitNotification {
 	Fetch,
 	///
 	Branches,
+	/// A reference list or its bounded history preview is ready.
+	RefPicker,
 	///
 	TreeFiles,
 	///

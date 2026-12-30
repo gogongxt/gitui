@@ -1,10 +1,13 @@
-use super::{get_commits_info, CommitId, RepoPath};
+use super::{
+	commits_info::{author_name, get_message},
+	CommitId, RepoPath,
+};
 use crate::{
-	error::Result,
+	error::{Error, Result},
 	sync::{gix_repo, repository::repo},
 };
 use scopetime::scope_time;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 
 ///
 #[derive(Clone, Hash, PartialEq, Eq, Debug)]
@@ -92,58 +95,86 @@ pub fn get_tags_with_metadata(
 ) -> Result<Vec<TagWithMetadata>> {
 	scope_time!("get_tags_with_metadata");
 
-	let tags_grouped_by_commit_id = get_tags(repo_path)?;
-
-	let tags_with_commit_id: Vec<(&str, Option<&str>, &CommitId)> =
-		tags_grouped_by_commit_id
-			.iter()
-			.flat_map(|(commit_id, tags)| {
-				tags.iter()
-					.map(|tag| {
-						(
-							tag.name.as_ref(),
-							tag.annotation.as_deref(),
-							commit_id,
-						)
-					})
-					.collect::<Vec<_>>()
-			})
-			.collect();
-
-	let unique_commit_ids: HashSet<_> = tags_with_commit_id
-		.iter()
-		.copied()
-		.map(|(_, _, &commit_id)| commit_id)
-		.collect();
-	let mut commit_ids = Vec::with_capacity(unique_commit_ids.len());
-	commit_ids.extend(unique_commit_ids);
-
-	let commit_infos =
-		get_commits_info(repo_path, &commit_ids, MAX_MESSAGE_WIDTH)?;
-	let unique_commit_infos: HashMap<_, _> = commit_infos
-		.iter()
-		.map(|commit_info| (commit_info.id, commit_info))
-		.collect();
-
-	let mut tags: Vec<TagWithMetadata> = tags_with_commit_id
-		.into_iter()
-		.filter_map(|(tag, annotation, commit_id)| {
-			unique_commit_infos.get(commit_id).map(|commit_info| {
-				TagWithMetadata {
-					name: String::from(tag),
-					author: commit_info.author.clone(),
-					time: commit_info.time,
-					message: commit_info.message.clone(),
-					commit_id: *commit_id,
-					annotation: annotation.map(String::from),
-				}
-			})
-		})
-		.collect();
-
-	tags.sort_unstable_by_key(|b| std::cmp::Reverse(b.time));
-
+	let repo = repo(repo_path)?;
+	let mailmap = repo.mailmap()?;
+	let mut tags = Vec::new();
+	for reference in repo.references_glob("refs/tags/*")?.flatten() {
+		let Some(name) = reference
+			.name()
+			.ok()
+			.and_then(|name| name.strip_prefix("refs/tags/"))
+		else {
+			continue;
+		};
+		let Some(id) =
+			reference.resolve().ok().and_then(|r| r.target())
+		else {
+			continue;
+		};
+		let Ok(object) = repo.find_object(id, None) else {
+			continue;
+		};
+		let Ok(commit) = object.peel_to_commit() else {
+			continue;
+		};
+		let tag = object.as_tag();
+		let annotation = tag
+			.and_then(|t| t.message_bytes())
+			.map(|msg| String::from_utf8_lossy(msg).into_owned());
+		let date = tag
+			.and_then(git2::Tag::tagger)
+			.map(|sig| sig.when().seconds());
+		tags.push(TagWithMetadata {
+			name: name.to_owned(),
+			annotation,
+			author: author_name(&commit, &mailmap),
+			// Git's creatordate uses the tagger for annotated tags.
+			time: date.unwrap_or_else(|| commit.time().seconds()),
+			message: get_message(&commit, Some(MAX_MESSAGE_WIDTH)),
+			commit_id: commit.id().into(),
+		});
+	}
+	tags.sort_unstable_by(|a, b| {
+		b.time.cmp(&a.time).then_with(|| a.name.cmp(&b.name))
+	});
 	Ok(tags)
+}
+
+/// Detach only at the exact commit the user previewed, even if a
+/// same-named branch exists or another process has moved the tag.
+pub fn checkout_tag(
+	repo_path: &RepoPath,
+	name: &str,
+	expected: CommitId,
+) -> Result<()> {
+	let repo = repo(repo_path)?;
+	let target = repo
+		.find_reference(&format!("refs/tags/{name}"))?
+		.peel_to_commit()?;
+	if target.id() != expected.get_oid() {
+		return Err(Error::Generic(
+			"Tag changed. Reopen Tags to refresh.".into(),
+		));
+	}
+	if repo.state() != git2::RepositoryState::Clean
+		|| !repo
+			.statuses(Some(
+				git2::StatusOptions::new().include_ignored(false),
+			))?
+			.is_empty()
+	{
+		return Err(Error::UncommittedChanges);
+	}
+	repo.checkout_tree(
+		target.as_object(),
+		Some(
+			git2::build::CheckoutBuilder::new()
+				.safe()
+				.overwrite_ignored(false),
+		),
+	)?;
+	repo.set_head_detached(target.id())?;
+	Ok(())
 }
 
 ///
@@ -162,8 +193,129 @@ pub fn delete_tag(
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::sync::tests::repo_init;
+	use crate::sync::tests::{repo_init, write_commit_file};
 	use git2::ObjectType;
+
+	#[test]
+	fn tags_sort_by_creator_not_target() -> Result<()> {
+		let (dir, repo) = repo_init()?;
+		let path = dir.path().to_owned().into();
+		let old = repo.head()?.peel_to_commit()?;
+		let new = write_commit_file(&repo, "a", "new", "next");
+		let tip = repo.head()?.peel_to_commit()?;
+		let time = tip.time().seconds() + 100;
+		let sig = git2::Signature::new(
+			"tagger",
+			"tagger@example.com",
+			&git2::Time::new(time, 0),
+		)?;
+		repo.tag(
+			"release/中文",
+			old.as_object(),
+			&sig,
+			"notes",
+			false,
+		)?;
+		repo.tag_lightweight("current", tip.as_object(), false)?;
+		repo.tag_lightweight("other", tip.as_object(), false)?;
+		repo.tag_lightweight(
+			"not-a-commit",
+			tip.tree()?.as_object(),
+			false,
+		)?;
+		let tags = get_tags_with_metadata(&path)?;
+		assert_eq!(tags.len(), 3);
+		assert_eq!(tags[0].name, "release/中文");
+		assert_eq!(tags[0].annotation.as_deref(), Some("notes"));
+		assert_eq!(tags[0].time, time);
+		assert_eq!(tags[0].commit_id, old.id().into());
+		assert_eq!(tags[1].name, "current");
+		assert_eq!(tags[1].annotation, None);
+		assert_eq!(tags[1].time, tip.time().seconds());
+		assert_eq!(tags[1].commit_id, new);
+		assert_eq!(tags[2].name, "other");
+		Ok(())
+	}
+
+	#[test]
+	fn checkout_tag_detaches_at_the_previewed_commit() -> Result<()> {
+		let (dir, repo) = repo_init()?;
+		let path = dir.path().to_owned().into();
+		let old = repo.head()?.peel_to_commit()?;
+		repo.tag(
+			"v1",
+			old.as_object(),
+			&repo.signature()?,
+			"notes",
+			false,
+		)?;
+		let new = write_commit_file(&repo, "a", "new", "next");
+		repo.branch("v1", &repo.head()?.peel_to_commit()?, false)?;
+		assert!(checkout_tag(&path, "v1", new).is_err());
+		assert!(!repo.head_detached()?);
+		assert_eq!(repo.head()?.target(), Some(new.into()));
+		assert_eq!(std::fs::read(dir.path().join("a"))?, b"new");
+		checkout_tag(&path, "v1", old.id().into())?;
+		assert!(repo.head_detached()?);
+		assert_eq!(repo.head()?.target(), Some(old.id()));
+		assert!(!dir.path().join("a").exists());
+		Ok(())
+	}
+
+	#[test]
+	fn checkout_tag_preserves_local_changes() -> Result<()> {
+		let (dir, repo) = repo_init()?;
+		let path = dir.path().to_owned().into();
+		let old = repo.head()?.peel_to_commit()?;
+		repo.tag_lightweight("v1", old.as_object(), false)?;
+		let new = write_commit_file(&repo, "a", "tracked", "next");
+		let file = dir.path().join("a");
+		std::fs::write(&file, "edit")?;
+		for staged in [false, true] {
+			if staged {
+				crate::sync::stage_add_file(&path, "a".as_ref())?;
+			}
+			assert!(matches!(
+				checkout_tag(&path, "v1", old.id().into()),
+				Err(Error::UncommittedChanges)
+			));
+			assert!(!repo.head_detached()?);
+			assert_eq!(repo.head()?.target(), Some(new.into()));
+			assert_eq!(std::fs::read(&file)?, b"edit");
+		}
+		Ok(())
+	}
+
+	#[test]
+	fn checkout_tag_does_not_replace_ignored_files() -> Result<()> {
+		let (dir, repo) = repo_init()?;
+		let path = dir.path().to_owned().into();
+		let base = repo.head()?.peel_to_commit()?;
+		let mut tree = repo.treebuilder(None)?;
+		tree.insert("data", repo.blob(b"tracked")?, 0o100644)?;
+		let sig = repo.signature()?;
+		let id = repo.commit(
+			None,
+			&sig,
+			&sig,
+			"release",
+			&repo.find_tree(tree.write()?)?,
+			&[&base],
+		)?;
+		repo.tag_lightweight(
+			"release",
+			repo.find_commit(id)?.as_object(),
+			false,
+		)?;
+		std::fs::write(repo.path().join("info/exclude"), "data\n")?;
+		let file = dir.path().join("data");
+		std::fs::write(&file, "private")?;
+		assert!(checkout_tag(&path, "release", id.into()).is_err());
+		assert!(!repo.head_detached()?);
+		assert_eq!(repo.head()?.target(), Some(base.id()));
+		assert_eq!(std::fs::read(file)?, b"private");
+		Ok(())
+	}
 
 	#[test]
 	fn test_smoke() {

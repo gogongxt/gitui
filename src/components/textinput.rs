@@ -183,6 +183,13 @@ impl TextInputComponent {
 		});
 	}
 
+	pub fn insert_text(&mut self, text: &str) {
+		if let Some(ta) = &mut self.textarea {
+			ta.insert_str(text);
+			self.msg.take();
+		}
+	}
+
 	/// Set the `msg`.
 	pub fn set_text(&mut self, msg: String) {
 		self.msg = msg.into();

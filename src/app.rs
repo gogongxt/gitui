@@ -4,7 +4,7 @@ use crate::{
 	cmdbar::CommandBar,
 	components::{
 		command_pump, event_pump, CommandInfo, Component,
-		DrawableComponent, FuzzyFinderTarget,
+		DrawableComponent,
 	},
 	input::{Input, InputEvent, InputState},
 	keys::{
@@ -14,16 +14,16 @@ use crate::{
 	options::{Options, SharedOptions},
 	popup_stack::PopupStack,
 	popups::{
-		AppOption, BlameFilePopup, BranchListPopup,
-		CheckoutOptionPopup, CommitPopup, CompareCommitsPopup,
-		ConfirmPopup, CreateBranchPopup, CreateRemotePopup,
-		ExternalEditorPopup, FetchPopup, FileRevlogPopup,
-		FuzzyFindPopup, GotoLinePopup, HelpPopup, InspectCommitPopup,
-		LogSearchPopupPopup, MsgPopup, OptionsPopup, PullPopup,
-		PushPopup, PushTagsPopup, RemoteListPopup, RenameBranchPopup,
-		RenameRemotePopup, ResetPopup, RevisionFilesPopup,
-		StashMsgPopup, SubmodulesListPopup, TagCommitPopup,
-		TagListPopup, UpdateRemoteUrlPopup,
+		AppOption, BlameFilePopup, CheckoutOptionPopup, CommitPopup,
+		CompareCommitsPopup, ConfirmPopup, CreateBranchPopup,
+		CreateRemotePopup, ExternalEditorPopup, FetchPopup,
+		FileRevlogPopup, FuzzyFindPopup, GotoLinePopup, HelpPopup,
+		InspectCommitPopup, LogSearchPopupPopup, MsgPopup,
+		OptionsPopup, PullPopup, PushPopup, PushTagsPopup, RefPicker,
+		RemoteListPopup, RenameBranchPopup, RenameRemotePopup,
+		ResetPopup, RevisionFilesPopup, StashMsgPopup,
+		SubmodulesListPopup, TagCommitPopup, TagTarget,
+		UpdateRemoteUrlPopup,
 	},
 	queue::{
 		Action, AppTabs, InternalEvent, NeedsUpdate, Queue,
@@ -98,10 +98,9 @@ pub struct App {
 	update_remote_url_popup: UpdateRemoteUrlPopup,
 	remotes_popup: RemoteListPopup,
 	rename_branch_popup: RenameBranchPopup,
-	select_branch_popup: BranchListPopup,
+	ref_picker: RefPicker,
 	options_popup: OptionsPopup,
 	submodule_popup: SubmodulesListPopup,
-	tags_popup: TagListPopup,
 	reset_popup: ResetPopup,
 	checkout_option_popup: CheckoutOptionPopup,
 	cmdbar: RefCell<CommandBar>,
@@ -223,8 +222,7 @@ impl App {
 			update_remote_url_popup: UpdateRemoteUrlPopup::new(&env),
 			remotes_popup: RemoteListPopup::new(&env),
 			rename_branch_popup: RenameBranchPopup::new(&env),
-			select_branch_popup: BranchListPopup::new(&env),
-			tags_popup: TagListPopup::new(&env),
+			ref_picker: RefPicker::new(&env),
 			options_popup: OptionsPopup::new(&env),
 			submodule_popup: SubmodulesListPopup::new(&env),
 			log_search_popup: LogSearchPopupPopup::new(&env),
@@ -421,6 +419,23 @@ impl App {
 				) {
 					self.cmdbar.borrow_mut().toggle_more();
 					NeedsUpdate::empty()
+				} else if !self.any_popup_visible()
+					&& key_match(
+						k,
+						self.key_config.keys.select_branch,
+					) {
+					self.ref_picker.open_branches()?;
+					NeedsUpdate::COMMANDS
+				} else if !self.any_popup_visible()
+					&& key_match(k, self.key_config.keys.tags)
+				{
+					let target = if self.revlog.is_visible() {
+						TagTarget::Log(self.revlog.selected_commit())
+					} else {
+						TagTarget::Head
+					};
+					self.ref_picker.open_tags(target)?;
+					NeedsUpdate::COMMANDS
 				} else if key_match(
 					k,
 					self.key_config.keys.open_options,
@@ -510,13 +525,12 @@ impl App {
 			self.push_tags_popup.update_git(ev)?;
 			self.pull_popup.update_git(ev);
 			self.fetch_popup.update_git(ev);
-			self.select_branch_popup.update_git(ev)?;
+			self.ref_picker.update_git(ev);
 		}
 
 		self.files_tab.update_async(ev)?;
 		self.blame_file_popup.update_async(ev)?;
 		self.revision_files_popup.update(ev)?;
-		self.tags_popup.update(ev);
 
 		//TODO: better system for this
 		// can we simply process the queue here and everyone just uses the queue to schedule a cmd update?
@@ -540,7 +554,7 @@ impl App {
 	pub fn any_work_pending(&self) -> bool {
 		self.status_tab.anything_pending()
 			|| self.revlog.any_work_pending()
-			|| self.select_branch_popup.is_loading()
+			|| self.ref_picker.any_work_pending()
 			|| self.reflog_tab.any_work_pending()
 			|| self.stashing_tab.anything_pending()
 			|| self.files_tab.anything_pending()
@@ -554,7 +568,6 @@ impl App {
 			|| self.pull_popup.any_work_pending()
 			|| self.fetch_popup.any_work_pending()
 			|| self.revision_files_popup.any_work_pending()
-			|| self.tags_popup.any_work_pending()
 	}
 
 	///
@@ -598,10 +611,9 @@ impl App {
 			update_remote_url_popup,
 			remotes_popup,
 			rename_branch_popup,
-			select_branch_popup,
+			ref_picker,
 			revision_files_popup,
 			submodule_popup,
-			tags_popup,
 			options_popup,
 			help_popup,
 			revlog,
@@ -624,14 +636,13 @@ impl App {
 			blame_file_popup,
 			file_revlog_popup,
 			external_editor_popup,
+			ref_picker,
 			tag_commit_popup,
-			select_branch_popup,
 			remotes_popup,
 			create_remote_popup,
 			rename_remote_popup,
 			update_remote_url_popup,
 			submodule_popup,
-			tags_popup,
 			reset_popup,
 			checkout_option_popup,
 			create_branch_popup,
@@ -756,7 +767,10 @@ impl App {
 			self.update_commands();
 		}
 		if flags.contains(NeedsUpdate::BRANCHES) {
-			self.select_branch_popup.update_branches()?;
+			self.ref_picker.refresh_branches();
+		}
+		if flags.contains(NeedsUpdate::TAGS) {
+			self.ref_picker.refresh_tags();
 		}
 		if flags.contains(NeedsUpdate::REMOTES) {
 			self.remotes_popup.update_remotes()?;
@@ -838,6 +852,9 @@ impl App {
 				flags
 					.insert(NeedsUpdate::ALL | NeedsUpdate::COMMANDS);
 			}
+			InternalEvent::ToggleCommandBar => {
+				self.cmdbar.borrow_mut().toggle_more();
+			}
 			InternalEvent::Update(u) => flags.insert(u),
 			InternalEvent::OpenCommit => self.commit_popup.show()?,
 			InternalEvent::RewordCommit(id) => {
@@ -870,14 +887,21 @@ impl App {
 				self.rename_branch_popup
 					.open(branch_ref, cur_name)?;
 			}
+			InternalEvent::BranchCheckedOut => {
+				self.ref_picker.hide();
+				flags.insert(NeedsUpdate::ALL);
+			}
 			InternalEvent::SelectBranch => {
-				self.select_branch_popup.open()?;
+				self.ref_picker.open_branches()?;
 			}
 			InternalEvent::ViewSubmodules => {
 				self.submodule_popup.open()?;
 			}
-			InternalEvent::Tags => {
-				self.tags_popup.open()?;
+			InternalEvent::ShowRefInLog(id) => {
+				if !self.revlog.is_visible() {
+					self.set_tab(1)?;
+				}
+				self.revlog.show_ref(id)?;
 			}
 			InternalEvent::TabSwitchStatus => self.set_tab(0)?,
 			InternalEvent::TabSwitch(tab) => {
@@ -890,7 +914,6 @@ impl App {
 						error.to_string(),
 					));
 				} else {
-					self.tags_popup.hide();
 					flags.insert(NeedsUpdate::ALL);
 				}
 			}
@@ -919,8 +942,8 @@ impl App {
 			InternalEvent::StatusLastFileMoved => {
 				self.status_tab.last_file_moved()?;
 			}
-			InternalEvent::OpenFuzzyFinder(contents, target) => {
-				self.fuzzy_find_popup.open(contents, target)?;
+			InternalEvent::OpenFuzzyFinder(contents) => {
+				self.fuzzy_find_popup.open(contents)?;
 				flags
 					.insert(NeedsUpdate::ALL | NeedsUpdate::COMMANDS);
 			}
@@ -943,24 +966,10 @@ impl App {
 
 				flags.insert(NeedsUpdate::ALL);
 			}
-			InternalEvent::FuzzyFinderChanged(
-				idx,
-				content,
-				target,
-			) => {
-				match target {
-					FuzzyFinderTarget::Branches => self
-						.select_branch_popup
-						.branch_finder_update(idx)?,
-					FuzzyFinderTarget::Files => {
-						self.files_tab.file_finder_update(
-							&PathBuf::from(content.clone()),
-						);
-						self.revision_files_popup.file_finder_update(
-							&PathBuf::from(content),
-						);
-					}
-				}
+			InternalEvent::FuzzyFinderChanged(content) => {
+				let path = Path::new(&content);
+				self.files_tab.file_finder_update(path);
+				self.revision_files_popup.file_finder_update(path);
 
 				flags
 					.insert(NeedsUpdate::ALL | NeedsUpdate::COMMANDS);
@@ -1060,7 +1069,7 @@ impl App {
 					));
 				}
 
-				self.select_branch_popup.update_branches()?;
+				self.ref_picker.refresh_branches();
 			}
 			Action::DeleteRemoteBranch { remote, name } => {
 				self.delete_remote_ref(
@@ -1073,7 +1082,7 @@ impl App {
 				self.delete_remote(&remote_name);
 			}
 			Action::DeleteTag(tag_name) => {
-				self.delete_tag(tag_name)?;
+				self.delete_tag(tag_name);
 			}
 			Action::DeleteRemoteTag(name, remote) => {
 				self.delete_remote_ref(remote, name, PushType::Tag);
@@ -1102,6 +1111,7 @@ impl App {
 				);
 			}
 			Action::PushTags => {
+				self.ref_picker.clear_remote_tags();
 				try_or_popup!(
 					self,
 					"Push tags failed:",
@@ -1112,25 +1122,6 @@ impl App {
 
 		flags.insert(NeedsUpdate::ALL);
 
-		Ok(())
-	}
-
-	fn delete_tag(&mut self, tag_name: String) -> Result<()> {
-		if let Err(error) =
-			sync::delete_tag(&self.repo.borrow(), &tag_name)
-		{
-			self.queue
-				.push(InternalEvent::ShowErrorMsg(error.to_string()));
-		} else {
-			let remote =
-				sync::get_default_remote(&self.repo.borrow())?;
-
-			self.queue.push(InternalEvent::ConfirmAction(
-				Action::DeleteRemoteTag(tag_name, remote),
-			));
-
-			self.tags_popup.update_tags()?;
-		}
 		Ok(())
 	}
 
@@ -1145,6 +1136,24 @@ impl App {
 			"Delete failed:",
 			self.push_popup.delete(remote, name, kind)
 		);
+	}
+
+	fn delete_tag(&mut self, tag_name: String) {
+		if let Err(error) =
+			sync::delete_tag(&self.repo.borrow(), &tag_name)
+		{
+			self.queue
+				.push(InternalEvent::ShowErrorMsg(error.to_string()));
+		} else {
+			self.ref_picker.refresh_tags();
+			if let Ok(remote) =
+				sync::get_default_remote(&self.repo.borrow())
+			{
+				self.queue.push(InternalEvent::ConfirmAction(
+					Action::DeleteRemoteTag(tag_name, remote),
+				));
+			}
+		}
 	}
 
 	fn delete_remote(&self, remote_name: &str) {
@@ -1202,6 +1211,22 @@ impl App {
 				|| self.revision_files_popup.is_visible()
 				|| force_all,
 		));
+
+		if force_all || !self.any_popup_visible() {
+			for command in [
+				strings::commands::open_branch_select_popup,
+				strings::commands::open_tags_popup,
+			] {
+				res.push(
+					CommandInfo::new(
+						command(&self.key_config),
+						true,
+						true,
+					)
+					.order(order::PRIORITY),
+				);
+			}
+		}
 
 		let tab_is_forward =
 			!force_all && self.revlog.tab_is_forward();

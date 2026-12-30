@@ -245,12 +245,6 @@ pub enum EventState {
 	NotConsumed,
 }
 
-#[derive(Copy, Clone)]
-pub enum FuzzyFinderTarget {
-	Branches,
-	Files,
-}
-
 impl EventState {
 	pub fn is_consumed(&self) -> bool {
 		*self == Self::Consumed

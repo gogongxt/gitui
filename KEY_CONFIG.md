@@ -34,6 +34,28 @@ Possible values for:
 
 Here is a [vim style key config](vim_style_key_config.ron) with `h`, `j`, `k`, `l` to navigate. Use it to copy the content into `key_bindings.ron` to get vim style key bindings.
 
+## Branches and tags
+
+Press `b` (`select_branch`) or `t` (`tags`) to open a floating picker over the current tab. The current branch comes first. Tags are sorted newest first by tagger date for annotated tags and commit date for lightweight tags. Opening either list only reads local data.
+
+Start typing a name immediately. For example, `t` then `v3.2` filters tags; the period is part of the name. Letters like `j`, `k`, `D` and `p` are text here, even with Vim bindings. The lower pane previews up to 80 commits from the highlighted ref.
+
+| Keys | Action | RON fields |
+| --- | --- | --- |
+| `↓` / `↑` or `Ctrl+n` / `Ctrl+p` | Next / previous result | `popup_down` / `popup_up`, `ref_next` / `ref_prev` |
+| `Tab` / `Shift+Tab` | Switch between local and remote branches, keeping the filter | `tab_toggle` / `tab_toggle_reverse` |
+| `Shift+PageDown` / `Shift+PageUp` | Page down / up in the history preview without moving the selection, in both search and actions mode | `ref_preview_down` / `ref_preview_up` |
+| `Enter` | Check out the selection. A tag detaches HEAD and requires a clean working tree and index. | `enter` |
+| `Space` | Switch between typing and actions | `ref_actions` |
+| `Esc` | Close the picker | `exit_popup` |
+
+`PageDown` / `PageUp` move through the results.
+
+In **actions** mode, `gg` / `G` and your list motions work. Press `.` to see more commands, or `Space` to resume typing.
+
+- **Branches:** `c` creates a local branch, `r` renames it, and `→` inspects the selected tip. `D` asks for confirmation before deleting a branch.
+- **Tags:** `t` replaces the old `T` overview. To create a tag, press `t`, `Space`, `c` (`log_tag_commit`). The target is the selected commit in Log or HEAD on other tabs. Enter a name and press `Enter` for a lightweight tag, or `Ctrl+a` to add an annotation and `Ctrl+d` to save. `s` (`select_tag`) jumps to the tag in Log **without** checking it out. `→` shows the annotation. `F` checks which tags are missing from the remote (`↑`); `p` and `D` ask before pushing tags or deleting a tag.
+
 ## Key sequences
 
 In both layouts, type `gg` quickly to jump to the top without changing the command bar. Pause for about 200 ms after a prefix such as `g`, `z`, `[` or `]` to see completions for the focused pane. The action runs as soon as you finish the sequence.

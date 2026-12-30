@@ -1,5 +1,4 @@
 use crate::{
-	components::FuzzyFinderTarget,
 	popups::{
 		AppOption, BlameFileOpen, FileRevOpen, FileTreeOpen,
 		InspectCommitOpen,
@@ -26,6 +25,8 @@ bitflags! {
 		const COMMANDS = 0b100;
 		/// branches have changed
 		const BRANCHES = 0b1000;
+		/// Tag creation finished above the picker.
+		const TAGS = 0b1_0000;
 		/// Remotes have changed
 		const REMOTES = 0b1001;
 	}
@@ -98,6 +99,7 @@ pub enum InternalEvent {
 	ShowInfoLabeledMsg(String, String),
 	///
 	Update(NeedsUpdate),
+	ToggleCommandBar,
 	///
 	StatusLastFileMoved,
 	/// open commit msg input
@@ -113,7 +115,7 @@ pub enum InternalEvent {
 	///
 	TagCommit(CommitId),
 	///
-	Tags,
+	ShowRefInLog(CommitId),
 	///
 	CreateBranch,
 	///
@@ -124,6 +126,7 @@ pub enum InternalEvent {
 	RenameBranch(String, String),
 	///
 	SelectBranch,
+	BranchCheckedOut,
 	///
 	OpenExternalEditor(Option<String>, Option<u32>),
 	///
@@ -131,11 +134,11 @@ pub enum InternalEvent {
 	///
 	OptionSwitched(AppOption),
 	///
-	OpenFuzzyFinder(Vec<String>, FuzzyFinderTarget),
+	OpenFuzzyFinder(Vec<String>),
 	///
 	OpenLogSearchPopup,
 	///
-	FuzzyFinderChanged(usize, String, FuzzyFinderTarget),
+	FuzzyFinderChanged(String),
 	///
 	FetchRemotes,
 	///
@@ -151,7 +154,9 @@ pub enum InternalEvent {
 	///
 	CreateRemote,
 	///
-	OpenRepo { path: PathBuf },
+	OpenRepo {
+		path: PathBuf,
+	},
 	///
 	OpenResetPopup(CommitId),
 	///

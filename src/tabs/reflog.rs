@@ -465,6 +465,8 @@ impl Component for Reflog {
 				if key_match(k, keys.tab_toggle)
 					|| key_match(k, keys.tab_toggle_reverse)
 					|| keys.direct_tab(k).is_some()
+					|| key_match(k, keys.select_branch)
+					|| key_match(k, keys.tags)
 				{
 					return Ok(EventState::NotConsumed);
 				}

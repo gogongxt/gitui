@@ -170,7 +170,7 @@ define_keys! {
 	stash_drop: KeyCode::Char('D'), SHIFT;
 	stash_pop: KeyCode::Char('p');
 	cmd_bar_toggle: KeyCode::Char('.');
-	log_tag_commit: KeyCode::Char('t');
+	log_tag_commit: KeyCode::Char('c');
 	log_mark_commit: KeyCode::Char(' ');
 	log_checkout_commit: KeyCode::Char('S'), SHIFT;
 	log_reset_commit: KeyCode::Char('R'), SHIFT;
@@ -190,9 +190,14 @@ define_keys! {
 	rebase_branch: KeyCode::Char('R'), SHIFT;
 	reset_branch: KeyCode::Char('s');
 	compare_commits: KeyCode::Char('C'), SHIFT;
-	tags: KeyCode::Char('T'), SHIFT;
+	tags: KeyCode::Char('t');
 	delete_tag: KeyCode::Char('D'), SHIFT;
-	select_tag: KeyCode::Enter;
+	select_tag: KeyCode::Char('s');
+	ref_actions: KeyCode::Char(' ');
+	ref_next: KeyCode::Char('n'), CONTROL;
+	ref_prev: KeyCode::Char('p'), CONTROL;
+	ref_preview_up: KeyCode::PageUp, SHIFT;
+	ref_preview_down: KeyCode::PageDown, SHIFT;
 	push: KeyCode::Char('p');
 	force_push: KeyCode::Char('P'), SHIFT;
 	undo_commit: KeyCode::Char('U'), SHIFT;
@@ -235,6 +240,9 @@ impl KeysListPatch {
 		let modal = [
 			self.popup_up,
 			self.popup_down,
+			self.ref_next,
+			self.ref_prev,
+			self.ref_actions,
 			self.commit_history_next,
 		];
 		let shared =
@@ -446,6 +454,8 @@ mod tests {
 		let popups = r#"
 			popup_down: Some((code: Char('n'), modifiers: "CONTROL")),
 			popup_up: Some((code: Char('p'), modifiers: "CONTROL")),
+			ref_next: Some((code: Char('n'), modifiers: "CONTROL")),
+			ref_prev: Some((code: Char('p'), modifiers: "CONTROL")),
 		"#;
 		let keys = keymap(&format!("({popups})"))?;
 		assert_eq!(keys.log_match_next.0, NEXT);
