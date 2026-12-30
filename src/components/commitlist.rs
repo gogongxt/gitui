@@ -16,9 +16,8 @@ use crate::{
 		Component, DrawableComponent, EventState, ScrollType,
 	},
 	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
-	queue::{InternalEvent, NeedsUpdate, Queue},
+	queue::{InternalEvent, Queue},
 	strings::{self, symbol},
-	try_or_popup,
 	ui::{
 		calc_scroll_top,
 		style::{LogRefKind, SharedTheme},
@@ -28,7 +27,7 @@ use crate::{
 use anyhow::Result;
 use asyncgit::{
 	graph::GraphRow,
-	sync::{self, checkout_commit, CommitId, LogRefs, RepoPathRef},
+	sync::{self, CommitId, LogRefs, RepoPathRef},
 };
 use crossterm::event::Event;
 use indexmap::IndexSet;
@@ -211,20 +210,6 @@ impl CommitList {
 			));
 		}
 		Ok(())
-	}
-
-	///
-	pub fn checkout(&self) {
-		if let Some(commit_hash) =
-			self.selected_entry().map(|entry| entry.id)
-		{
-			try_or_popup!(
-				self,
-				"failed to checkout commit:",
-				checkout_commit(&self.repo.borrow(), commit_hash)
-			);
-			self.queue.push(InternalEvent::Update(NeedsUpdate::ALL));
-		}
 	}
 
 	///
@@ -887,12 +872,6 @@ impl Component for CommitList {
 					self.key_config.keys.log_mark_commit,
 				) {
 					self.mark();
-					true
-				} else if key_match(
-					k,
-					self.key_config.keys.log_checkout_commit,
-				) {
-					self.checkout();
 					true
 				} else {
 					false

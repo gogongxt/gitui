@@ -7,7 +7,7 @@ use crate::{
 	},
 	keys::{key_match, KeyScope, Navigation, SharedKeyConfig},
 	options::SharedOptions,
-	popups::{FileTreeOpen, InspectCommitOpen},
+	popups::{CheckoutTarget, FileTreeOpen, InspectCommitOpen},
 	queue::{Action, InternalEvent, Queue, StackablePopupOpen},
 	strings::{self, order},
 	try_or_popup,
@@ -635,6 +635,20 @@ impl Component for Revlog {
 						strings::POPUP_FAIL_COPY,
 						self.list.copy_commit_hash()
 					);
+					return Ok(EventState::Consumed);
+				} else if key_match(
+					k,
+					self.key_config.keys.log_checkout_commit,
+				) {
+					if let Some(entry) = self.list.selected_entry() {
+						let target = CheckoutTarget::Commit {
+							id: entry.id,
+							subject: entry.msg.clone(),
+						};
+						self.queue.push(
+							InternalEvent::ConfirmCheckout(target),
+						);
+					}
 					return Ok(EventState::Consumed);
 				} else if key_match(k, self.key_config.keys.push) {
 					self.queue.push(InternalEvent::ConfirmAction(

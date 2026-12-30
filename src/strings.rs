@@ -568,46 +568,6 @@ pub const fn normalize_branch_name_char(c: char) -> char {
 	}
 }
 
-#[derive(PartialEq, Eq, Clone, Copy)]
-pub enum CheckoutOptions {
-	KeepLocalChanges,
-	DiscardAllLocalChagnes,
-}
-
-impl CheckoutOptions {
-	pub const fn previous(self) -> Self {
-		match self {
-			Self::KeepLocalChanges => Self::DiscardAllLocalChagnes,
-			Self::DiscardAllLocalChagnes => Self::KeepLocalChanges,
-		}
-	}
-
-	pub const fn next(self) -> Self {
-		match self {
-			Self::KeepLocalChanges => Self::DiscardAllLocalChagnes,
-			Self::DiscardAllLocalChagnes => Self::KeepLocalChanges,
-		}
-	}
-
-	pub const fn to_string_pair(
-		self,
-	) -> (&'static str, &'static str) {
-		const CHECKOUT_OPTION_UNCHANGE: &str =
-			" 🟡 Keep local changes";
-		const CHECKOUT_OPTION_DISCARD: &str =
-			" 🔴 Discard all local changes";
-
-		match self {
-			Self::KeepLocalChanges => {
-				("Don't change", CHECKOUT_OPTION_UNCHANGE)
-			}
-			Self::DiscardAllLocalChagnes => {
-				("Discard", CHECKOUT_OPTION_DISCARD)
-			}
-		}
-	}
-}
-
 pub mod commit {
 	use crate::keys::SharedKeyConfig;
 
@@ -842,7 +802,7 @@ pub mod commands {
 				"Checkout [{}]",
 				config.get_hint(config.keys.enter)
 			),
-			"check out the selected tag (detached HEAD)",
+			"confirm checkout of the selected tag (detached HEAD)",
 			CMD_GROUP_TAGS,
 		)
 	}
@@ -1884,7 +1844,7 @@ pub mod commands {
 				key_config
 					.get_hint(key_config.keys.log_checkout_commit),
 			),
-			"checkout commit",
+			"confirm checkout of the selected commit (detached HEAD)",
 			CMD_GROUP_LOG,
 		)
 	}
@@ -2009,6 +1969,18 @@ pub mod commands {
 		)
 	}
 
+	pub fn checkout_changes(config: &SharedKeyConfig) -> CommandText {
+		CommandText::new(
+			format!(
+				"Changes [{}{}]",
+				config.get_hint(config.keys.move_up),
+				config.get_hint(config.keys.move_down),
+			),
+			"choose whether to keep local changes on checkout",
+			CMD_GROUP_BRANCHES,
+		)
+	}
+
 	pub fn reset_type(key_config: &SharedKeyConfig) -> CommandText {
 		CommandText::new(
 			format!(
@@ -2072,7 +2044,7 @@ pub mod commands {
 				"Create [{}]",
 				key_config.get_hint(key_config.keys.create_branch),
 			),
-			"open create branch popup",
+			"create a branch and switch to it after confirmation",
 			CMD_GROUP_BRANCHES,
 		)
 	}
@@ -2173,7 +2145,7 @@ pub mod commands {
 				"Checkout [{}]",
 				key_config.get_hint(key_config.keys.enter),
 			),
-			"checkout branch",
+			"confirm switching to the selected branch",
 			CMD_GROUP_BRANCHES,
 		)
 	}

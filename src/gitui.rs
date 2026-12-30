@@ -404,18 +404,8 @@ mod tests {
 			&KeyConfig::default(),
 		);
 		let mut term = Terminal::new(TestBackend::new(68, 14))?;
-		for picker in ['b', 't'] {
-			for c in [picker, 't', 'o', 'p'] {
-				gitui.input_event(
-					KeyCode::Char(c),
-					KeyModifiers::NONE,
-				);
-			}
-			for _ in 0..2 {
-				let event = AsyncGitNotification::RefPicker;
-				gitui.wait_for_async_git_notification(event);
-				gitui.update_async(AsyncNotification::Git(event));
-			}
+		for keys in ["btop", "ttop"] {
+			filter_refs(&mut gitui, keys);
 			gitui.draw(&mut term)?;
 			let mut press = |code,
 			                 modifiers|
@@ -466,6 +456,209 @@ mod tests {
 			);
 			gitui.input_event(KeyCode::Esc, KeyModifiers::NONE);
 		}
+		Ok(())
+	}
+
+	#[test]
+	fn log_checkout_waits_for_confirmation_before_detaching(
+	) -> anyhow::Result<()> {
+		let (dir, repo) = git2_testing::repo_init();
+		let first = repo.head()?.peel_to_commit()?;
+		let sig = repo.signature()?;
+		let head = repo.commit(
+			Some("HEAD"),
+			&sig,
+			&sig,
+			"second",
+			&first.tree()?,
+			&[&first],
+		)?;
+		let mut gitui = test_app(
+			dir.path().to_owned().into(),
+			&KeyConfig::default(),
+		);
+		let mut term = Terminal::new(TestBackend::new(68, 14))?;
+		gitui.input_event(KeyCode::Char('2'), KeyModifiers::NONE);
+		gitui.wait_for_async_git_notification(
+			AsyncGitNotification::Log,
+		);
+		gitui.update();
+		gitui.input_event(KeyCode::End, KeyModifiers::NONE);
+		gitui.input_event(KeyCode::Char('S'), KeyModifiers::SHIFT);
+		gitui.draw(&mut term)?;
+		assert!(!term
+			.backend()
+			.to_string()
+			.contains("Check out commit?"));
+		assert!(!repo.head_detached()?);
+		let press = |ui: &mut Gitui, key| {
+			ui.input_event(key, KeyModifiers::NONE)
+		};
+		press(&mut gitui, KeyCode::Char('c'));
+		gitui.draw(&mut term)?;
+		let view = term.backend().to_string();
+		assert!(view.contains("Check out commit?"));
+		assert!(view.contains(&format!(
+			"{}  initial",
+			&first.id().to_string()[..7]
+		)));
+		assert!(view.contains("detach HEAD"));
+		assert_eq!(repo.head()?.target(), Some(head));
+		assert!(!repo.head_detached()?);
+		press(&mut gitui, KeyCode::Home);
+		press(&mut gitui, KeyCode::Esc);
+		assert_eq!(repo.head()?.target(), Some(head));
+		assert!(!repo.head_detached()?);
+		press(&mut gitui, KeyCode::Char('c'));
+		press(&mut gitui, KeyCode::Enter);
+		assert!(repo.head_detached()?);
+		assert_eq!(repo.head()?.target(), Some(first.id()));
+		Ok(())
+	}
+
+	fn filter_refs(gitui: &mut Gitui, keys: &str) {
+		for c in keys.chars() {
+			gitui.input_event(KeyCode::Char(c), KeyModifiers::NONE);
+		}
+		for _ in 0..2 {
+			let event = AsyncGitNotification::RefPicker;
+			gitui.wait_for_async_git_notification(event);
+			gitui.update_async(AsyncNotification::Git(event));
+		}
+	}
+
+	#[test]
+	fn picker_checkout_cancel_keeps_the_filtered_selection(
+	) -> anyhow::Result<()> {
+		let (dir, repo) = git2_testing::repo_init();
+		let tip = repo.head()?.peel_to_commit()?;
+		for name in ["topic-a", "topic-b"] {
+			repo.branch(name, &tip, false)?;
+			repo.tag_lightweight(name, tip.as_object(), false)?;
+		}
+		let mut gitui = test_app(
+			dir.path().to_owned().into(),
+			&KeyConfig::default(),
+		);
+		let mut term = Terminal::new(TestBackend::new(46, 14))?;
+		for (keys, title) in
+			[("btop", "Switch branch?"), ("ttop", "Check out tag?")]
+		{
+			let original = repo.head()?.name()?.to_owned();
+			filter_refs(&mut gitui, keys);
+			gitui.input_event(KeyCode::Down, KeyModifiers::NONE);
+			if keys == "ttop" {
+				gitui.input_event(
+					KeyCode::Char(' '),
+					KeyModifiers::NONE,
+				);
+			}
+			gitui.draw(&mut term)?;
+			let picker = term.backend().to_string();
+			gitui.input_event(KeyCode::Enter, KeyModifiers::NONE);
+			gitui.draw(&mut term)?;
+			let view = term.backend().to_string();
+			assert!(view.contains(title), "{view}");
+			assert!(view.contains(&format!(
+				"{}  topic-b",
+				&tip.id().to_string()[..7]
+			)));
+			assert_eq!(view.contains("detach HEAD"), keys == "ttop");
+			assert_eq!(repo.head()?.name()?, original);
+			gitui.input_event(KeyCode::Up, KeyModifiers::NONE);
+			gitui.input_event(KeyCode::Char('x'), KeyModifiers::NONE);
+			gitui.input_event(KeyCode::Esc, KeyModifiers::NONE);
+			gitui.draw(&mut term)?;
+			assert_eq!(term.backend().to_string(), picker);
+			assert_eq!(repo.head()?.name()?, original);
+			gitui.input_event(KeyCode::Enter, KeyModifiers::NONE);
+			gitui.input_event(KeyCode::Enter, KeyModifiers::NONE);
+			gitui.draw(&mut term)?;
+			assert!(!term
+				.backend()
+				.to_string()
+				.contains("History ·"));
+			if keys == "btop" {
+				assert_eq!(
+					repo.head()?.name()?,
+					"refs/heads/topic-b"
+				);
+			} else {
+				assert!(repo.head_detached()?);
+			}
+		}
+		Ok(())
+	}
+
+	#[test]
+	fn branch_checkout_resets_to_keep_changes_after_cancel(
+	) -> anyhow::Result<()> {
+		let (dir, repo) = git2_testing::repo_init();
+		let tip = repo.head()?.peel_to_commit()?;
+		repo.branch("topic", &tip, false)?;
+		let file = dir.path().join("local.txt");
+		std::fs::write(&file, "local edits")?;
+		let mut gitui = test_app(
+			dir.path().to_owned().into(),
+			&KeyConfig::default(),
+		);
+		filter_refs(&mut gitui, "btop");
+		let mut term = Terminal::new(TestBackend::new(68, 14))?;
+		let mut press = |code| -> anyhow::Result<String> {
+			gitui.input_event(code, KeyModifiers::NONE);
+			gitui.draw(&mut term)?;
+			Ok(term.backend().to_string())
+		};
+		assert!(press(KeyCode::Enter)?.contains("Keep local changes"));
+		assert!(press(KeyCode::Down)?
+			.contains("Discard all local changes"));
+		assert!(press(KeyCode::Esc)?.contains("History · topic"));
+		assert!(press(KeyCode::Enter)?.contains("Keep local changes"));
+		assert!(!press(KeyCode::Enter)?.contains("History ·"));
+		assert_eq!(repo.head()?.name()?, "refs/heads/topic");
+		assert_eq!(std::fs::read_to_string(file)?, "local edits");
+		Ok(())
+	}
+
+	#[test]
+	fn checkout_rejects_a_moved_branch_before_discarding_changes(
+	) -> anyhow::Result<()> {
+		let (dir, repo) = git2_testing::repo_init();
+		let first = repo.head()?.peel_to_commit()?;
+		repo.branch("topic", &first, false)?;
+		let file = dir.path().join("tracked.txt");
+		std::fs::write(&file, "original")?;
+		let mut index = repo.index()?;
+		index.add_path(std::path::Path::new("tracked.txt"))?;
+		index.write()?;
+		let tree = repo.find_tree(index.write_tree()?)?;
+		let sig = repo.signature()?;
+		let head = repo.commit(
+			Some("HEAD"),
+			&sig,
+			&sig,
+			"second",
+			&tree,
+			&[&first],
+		)?;
+		std::fs::write(&file, "do not discard")?;
+		let mut gitui = test_app(
+			dir.path().to_owned().into(),
+			&KeyConfig::default(),
+		);
+		filter_refs(&mut gitui, "btop");
+		gitui.input_event(KeyCode::Enter, KeyModifiers::NONE);
+		gitui.input_event(KeyCode::Down, KeyModifiers::NONE);
+		repo.reference("refs/heads/topic", head, true, "move tip")?;
+		gitui.input_event(KeyCode::Enter, KeyModifiers::NONE);
+		let mut term = Terminal::new(TestBackend::new(90, 24))?;
+		gitui.draw(&mut term)?;
+		assert!(term
+			.backend()
+			.to_string()
+			.contains("Branch changed."));
+		assert_ne!(repo.head()?.name()?, "refs/heads/topic");
+		assert_eq!(std::fs::read_to_string(file)?, "do not discard");
 		Ok(())
 	}
 

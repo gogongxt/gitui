@@ -493,7 +493,7 @@ impl Component for RefPicker {
 		{
 			self.show_in_log();
 		} else if key_match(key, keys.enter) {
-			try_or_popup!(self, "Checkout failed:", self.checkout());
+			self.request_checkout();
 		} else if self.actions && key_match(key, keys.cmd_bar_toggle)
 		{
 			self.queue.push(InternalEvent::ToggleCommandBar);

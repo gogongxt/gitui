@@ -1,13 +1,12 @@
 use crate::{
 	popups::{
-		AppOption, BlameFileOpen, FileRevOpen, FileTreeOpen,
-		InspectCommitOpen,
+		AppOption, BlameFileOpen, CheckoutTarget, FileRevOpen,
+		FileTreeOpen, InspectCommitOpen,
 	},
 	tabs::StashingOptions,
 };
 use asyncgit::sync::{
-	diff::DiffLinePosition, BranchInfo, CommitId,
-	LogFilterSearchOptions,
+	diff::DiffLinePosition, CommitId, LogFilterSearchOptions,
 };
 use bitflags::bitflags;
 use std::{
@@ -126,7 +125,9 @@ pub enum InternalEvent {
 	RenameBranch(String, String),
 	///
 	SelectBranch,
-	BranchCheckedOut,
+	ConfirmCheckout(CheckoutTarget),
+	CheckedOut,
+	BranchCreated,
 	///
 	OpenExternalEditor(Option<String>, Option<u32>),
 	///
@@ -167,8 +168,6 @@ pub enum InternalEvent {
 	OpenGotoLinePopup(usize),
 	///
 	GotoLine(usize),
-	///
-	CheckoutOption(BranchInfo),
 }
 
 /// single threaded simple queue for components to communicate with each other

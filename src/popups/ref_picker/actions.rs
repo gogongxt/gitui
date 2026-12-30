@@ -2,56 +2,28 @@ use super::{Item, RefPicker, Source, TagTarget};
 use crate::{
 	components::{CommandInfo, Component},
 	keys::key_match,
-	popups::InspectCommitOpen,
+	popups::{CheckoutTarget, InspectCommitOpen},
 	queue::{Action, InternalEvent, NeedsUpdate, StackablePopupOpen},
 	strings::commands as cmd,
 };
 use anyhow::Result;
-use asyncgit::sync::{
-	self, branch::checkout_remote_branch, cred, status::StatusType,
-	BranchType, RepoState,
-};
+use asyncgit::sync::{self, cred, BranchType, RepoState};
 use crossterm::event::KeyEvent;
 
 impl RefPicker {
-	pub(super) fn checkout(&mut self) -> Result<()> {
-		match self.selected() {
-			None => return Ok(()),
-			Some(item) if item.current() => {
-				self.hide();
-				return Ok(());
-			}
+	pub(super) fn request_checkout(&mut self) {
+		let target = match self.selected() {
+			None => return,
+			Some(item) if item.current() => return self.hide(),
 			Some(Item::Branch(branch)) => {
-				let repo = self.repo.borrow();
-				if !sync::status::get_status(
-					&repo,
-					StatusType::WorkingDir,
-					None,
-				)?
-				.is_empty()
-				{
-					self.queue.push(InternalEvent::CheckoutOption(
-						branch.clone(),
-					));
-					return Ok(());
-				}
-				if branch.is_local() {
-					sync::checkout_branch(&repo, &branch.name)?;
-				} else {
-					checkout_remote_branch(&repo, branch)?;
-				}
+				CheckoutTarget::Branch(branch.clone())
 			}
-			Some(Item::Tag(tag)) => {
-				sync::checkout_tag(
-					&self.repo.borrow(),
-					&tag.name,
-					tag.commit_id,
-				)?;
-			}
-		}
-		self.hide();
-		self.queue.push(InternalEvent::Update(NeedsUpdate::ALL));
-		Ok(())
+			Some(Item::Tag(tag)) => CheckoutTarget::Tag {
+				name: tag.name.clone(),
+				id: tag.commit_id,
+			},
+		};
+		self.queue.push(InternalEvent::ConfirmCheckout(target));
 	}
 
 	pub(super) fn show_in_log(&mut self) {

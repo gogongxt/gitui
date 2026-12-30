@@ -181,7 +181,7 @@ define_keys! {
 	cmd_bar_toggle: KeyCode::Char('.');
 	log_tag_commit: KeyCode::Char('c');
 	log_mark_commit: KeyCode::Char(' ');
-	log_checkout_commit: KeyCode::Char('S'), SHIFT;
+	log_checkout_commit: KeyCode::Char('c');
 	log_reset_commit: KeyCode::Char('R'), SHIFT;
 	log_reword_commit: KeyCode::Char('r');
 	log_find: KeyCode::Char('f');

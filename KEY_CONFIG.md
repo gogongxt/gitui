@@ -45,15 +45,17 @@ Start typing a name immediately. For example, `t` then `v3.2` filters tags; the 
 | `↓` / `↑` or `Ctrl+n` / `Ctrl+p` | Next / previous result | `popup_down` / `popup_up`, `ref_next` / `ref_prev` |
 | `Tab` / `Shift+Tab` | Switch between local and remote branches, keeping the filter | `tab_toggle` / `tab_toggle_reverse` |
 | `Ctrl+d` / `Ctrl+u` or `Shift+PageDown` / `Shift+PageUp` | Page down / up in the history preview without moving the selection, in both search and actions mode | `ref_preview_down` / `ref_preview_up` |
-| `Enter` | Check out the selection. A tag detaches HEAD and requires a clean working tree and index. | `enter` |
+| `Enter` | Review the selected branch or tag before checkout. Selecting the current branch just closes the picker. | `enter` |
 | `Space` | Switch between typing and actions | `ref_actions` |
 | `Esc` | Close the picker | `exit_popup` |
+
+In **Log**, `c` (`log_checkout_commit`) opens the checkout confirmation for the selected commit. `Enter` in Log still toggles details. In the confirmation, press `Enter` to proceed or `Esc` / `exit_popup` to cancel. Canceling preserves the picker filter and selection. Checking out a commit or tag detaches HEAD and requires a clean working tree and index. When switching branches with local edits, the confirmation defaults to **Keep local changes**.
 
 `PageDown` / `PageUp` move through the results. `Ctrl+d` / `Ctrl+u` scroll the preview by a full page instead of moving the list by half a page. Setting `ref_preview_down` or `ref_preview_up` replaces both shortcuts for that direction in the picker only.
 
 In **actions** mode, `gg` / `G` and your list motions work. Press `.` to see more commands, or `Space` to resume typing.
 
-- **Branches:** `c` creates a local branch, `r` renames it, and `→` inspects the selected tip. `D` asks for confirmation before deleting a branch.
+- **Branches:** `c` opens the new branch editor. Confirm the name to create and switch to the branch. `r` renames a branch, and `→` inspects the selected tip. `D` asks for confirmation before deleting a branch.
 - **Tags:** `t` replaces the old `T` overview. To create a tag, press `t`, `Space`, `c` (`log_tag_commit`). The target is the selected commit in Log or HEAD on other tabs. Enter a name and press `Enter` for a lightweight tag, or `Ctrl+a` to add an annotation and `Ctrl+d` to save. `s` (`select_tag`) jumps to the tag in Log **without** checking it out. `→` shows the annotation. `F` checks which tags are missing from the remote (`↑`); `p` and `D` ask before pushing tags or deleting a tag.
 
 ## Key sequences

@@ -14,7 +14,7 @@ use crate::{
 	options::{Options, SharedOptions},
 	popup_stack::PopupStack,
 	popups::{
-		AppOption, BlameFilePopup, CheckoutOptionPopup, CommitPopup,
+		AppOption, BlameFilePopup, CheckoutPopup, CommitPopup,
 		CompareCommitsPopup, ConfirmPopup, CreateBranchPopup,
 		CreateRemotePopup, ExternalEditorPopup, FetchPopup,
 		FileRevlogPopup, FuzzyFindPopup, GotoLinePopup, HelpPopup,
@@ -102,7 +102,7 @@ pub struct App {
 	options_popup: OptionsPopup,
 	submodule_popup: SubmodulesListPopup,
 	reset_popup: ResetPopup,
-	checkout_option_popup: CheckoutOptionPopup,
+	checkout_popup: CheckoutPopup,
 	cmdbar: RefCell<CommandBar>,
 	tab: usize,
 	revlog: Revlog,
@@ -240,7 +240,7 @@ impl App {
 			stashlist_tab: StashList::new(&env),
 			files_tab: FilesTab::new(&env, select_file),
 			reflog_tab: Reflog::new(&env),
-			checkout_option_popup: CheckoutOptionPopup::new(&env),
+			checkout_popup: CheckoutPopup::new(&env),
 			goto_line_popup: GotoLinePopup::new(&env),
 			tab: 0,
 			queue: env.queue,
@@ -604,7 +604,7 @@ impl App {
 			fetch_popup,
 			tag_commit_popup,
 			reset_popup,
-			checkout_option_popup,
+			checkout_popup,
 			create_branch_popup,
 			create_remote_popup,
 			rename_remote_popup,
@@ -644,8 +644,8 @@ impl App {
 			update_remote_url_popup,
 			submodule_popup,
 			reset_popup,
-			checkout_option_popup,
 			create_branch_popup,
+			checkout_popup,
 			rename_branch_popup,
 			revision_files_popup,
 			fuzzy_find_popup,
@@ -887,9 +887,22 @@ impl App {
 				self.rename_branch_popup
 					.open(branch_ref, cur_name)?;
 			}
-			InternalEvent::BranchCheckedOut => {
+			InternalEvent::ConfirmCheckout(target) => {
+				try_or_popup!(
+					self,
+					"Checkout failed:",
+					self.checkout_popup.open(target)
+				);
+				flags.insert(NeedsUpdate::COMMANDS);
+			}
+			InternalEvent::CheckedOut => {
 				self.ref_picker.hide();
 				flags.insert(NeedsUpdate::ALL);
+			}
+			InternalEvent::BranchCreated => {
+				self.create_branch_popup.hide();
+				flags
+					.insert(NeedsUpdate::ALL | NeedsUpdate::BRANCHES);
 			}
 			InternalEvent::SelectBranch => {
 				self.ref_picker.open_branches()?;
@@ -1014,9 +1027,6 @@ impl App {
 				if self.blame_file_popup.is_visible() {
 					self.blame_file_popup.goto_line(line);
 				}
-			}
-			InternalEvent::CheckoutOption(branch) => {
-				self.checkout_option_popup.open(branch)?;
 			}
 		}
 

@@ -1,5 +1,5 @@
 mod blame_file;
-mod checkout_option;
+mod checkout;
 mod commit;
 mod compare_commits;
 mod confirm;
@@ -31,7 +31,7 @@ mod tag_commit;
 mod update_remote_url;
 
 pub use blame_file::{BlameFileOpen, BlameFilePopup};
-pub use checkout_option::CheckoutOptionPopup;
+pub use checkout::{CheckoutPopup, CheckoutTarget};
 pub use commit::CommitPopup;
 pub use compare_commits::CompareCommitsPopup;
 pub use confirm::ConfirmPopup;

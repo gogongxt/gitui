@@ -5,19 +5,19 @@ use crate::components::{
 use crate::{
 	app::Environment,
 	keys::{key_match, SharedKeyConfig},
-	queue::{InternalEvent, NeedsUpdate, Queue},
+	popups::CheckoutTarget,
+	queue::{InternalEvent, Queue},
 	strings,
 	ui::style::SharedTheme,
 };
 use anyhow::Result;
-use asyncgit::sync::{self, RepoPathRef};
+use asyncgit::sync;
 use crossterm::event::{Event, KeyCode, KeyEvent};
 use easy_cast::Cast;
 use ratatui::{layout::Rect, widgets::Paragraph, Frame};
 use std::borrow::Cow;
 
 pub struct CreateBranchPopup {
-	repo: RepoPathRef,
 	input: TextInputComponent,
 	queue: Queue,
 	key_config: SharedKeyConfig,
@@ -81,7 +81,15 @@ impl Component for CreateBranchPopup {
 
 			if let Event::Key(e) = ev.as_ref() {
 				if key_match(e, self.key_config.keys.enter) {
-					self.create_branch();
+					let name = self.input.get_text();
+					if !name.is_empty() {
+						let target = CheckoutTarget::NewBranch(
+							name.to_owned(),
+						);
+						self.queue.push(
+							InternalEvent::ConfirmCheckout(target),
+						);
+					}
 				}
 
 				return Ok(EventState::Consumed);
@@ -119,40 +127,13 @@ impl CreateBranchPopup {
 			.with_input_type(InputType::Singleline),
 			theme: env.theme.clone(),
 			key_config: env.key_config.clone(),
-			repo: env.repo.clone(),
 		}
 	}
 
 	///
 	pub fn open(&mut self) -> Result<()> {
-		self.show()?;
-
-		Ok(())
-	}
-
-	///
-	pub fn create_branch(&mut self) {
-		let res = sync::create_branch(
-			&self.repo.borrow(),
-			self.input.get_text(),
-		);
-
 		self.input.clear();
-		self.hide();
-
-		match res {
-			Ok(_) => {
-				self.queue.push(InternalEvent::Update(
-					NeedsUpdate::ALL | NeedsUpdate::BRANCHES,
-				));
-			}
-			Err(e) => {
-				log::error!("create branch: {e}");
-				self.queue.push(InternalEvent::ShowErrorMsg(
-					format!("create branch error:\n{e}"),
-				));
-			}
-		}
+		self.show()
 	}
 
 	fn draw_warnings(&self, f: &mut Frame) {
