@@ -25,7 +25,7 @@
 
 This fork builds on [GitUI](https://github.com/gitui-org/gitui) and the [streaming commit graph](https://github.com/gitui-org/gitui/pull/2890). Download [fork releases](https://github.com/gogongxt/gitui/releases) or run `cargo install --path . --locked` from this checkout. Distribution packages and crates.io generally ship upstream GitUI, not this fork.
 
-- From any tab, press `b` for **Branches** or `t` for **Tags**. Type to filter, move with `Ctrl+n` / `Ctrl+p` and page through the history preview with `Shift+PageDown` / `Shift+PageUp`. Press `Enter` to check out the selection (detached HEAD for a tag). Press `Space` for [actions](KEY_CONFIG.md#branches-and-tags), including `c` to create a branch or tag.
+- From any tab, press `b` for **Branches** or `t` for **Tags**. Type to filter, move with `Ctrl+n` / `Ctrl+p`, and page through the history preview with `Ctrl+d` / `Ctrl+u`. Press `Enter` to check out the selection (detached HEAD for a tag). Press `Space` for [actions](KEY_CONFIG.md#branches-and-tags), including `c` to create a branch or tag.
 - In **Log** (`2`), `Alt+p` switches between the graph of all refs and a flat list of HEAD history, including merged branches. `gh` or `Alt+h` selects HEAD without checking out a branch.
 - Use `gg` / `G` for the top / bottom, `zz` to center the selection, and `Ctrl+d` / `Ctrl+u` for half pages. Pause briefly after `g`, `z`, `[` or `]` to see [key sequences](KEY_CONFIG.md#key-sequences) for the focused pane. Press `Esc` to cancel.
 - For **Log** search results and **Diff** hunks, press `n` or `Ctrl+n` for the next one, and `N`, `p` or `Ctrl+p` for the previous one.

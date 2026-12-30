@@ -379,6 +379,90 @@ mod tests {
 	}
 
 	#[test]
+	fn ref_preview_pages_without_moving_the_selection(
+	) -> anyhow::Result<()> {
+		let (dir, repo) = git2_testing::repo_init();
+		let sig = repo.signature()?;
+		let mut tip = repo.head()?.peel_to_commit()?;
+		for i in 1..=16 {
+			let id = repo.commit(
+				Some("HEAD"),
+				&sig,
+				&sig,
+				&format!("revision-{i:02}"),
+				&tip.tree()?,
+				&[&tip],
+			)?;
+			tip = repo.find_commit(id)?;
+		}
+		for name in ["topic-a", "topic-b"] {
+			repo.branch(name, &tip, false)?;
+			repo.tag_lightweight(name, tip.as_object(), false)?;
+		}
+		let mut gitui = test_app(
+			dir.path().to_owned().into(),
+			&KeyConfig::default(),
+		);
+		let mut term = Terminal::new(TestBackend::new(68, 14))?;
+		for picker in ['b', 't'] {
+			for c in [picker, 't', 'o', 'p'] {
+				gitui.input_event(
+					KeyCode::Char(c),
+					KeyModifiers::NONE,
+				);
+			}
+			for _ in 0..2 {
+				let event = AsyncGitNotification::RefPicker;
+				gitui.wait_for_async_git_notification(event);
+				gitui.update_async(AsyncNotification::Git(event));
+			}
+			gitui.draw(&mut term)?;
+			let mut press = |code,
+			                 modifiers|
+			 -> anyhow::Result<String> {
+				gitui.input_event(code, modifiers);
+				gitui.draw(&mut term)?;
+				let screen = term.backend().to_string();
+				assert!(screen.contains("Preview [^u ^d]"));
+				let (_, history) = screen
+					.split_once("History · topic-a")
+					.expect("selection and filter retained");
+				let (page, _) =
+					history.split_once('╰').expect("picker footer");
+				Ok(page.to_owned())
+			};
+			let first =
+				press(KeyCode::Char('u'), KeyModifiers::CONTROL)?;
+			let second =
+				press(KeyCode::Char('d'), KeyModifiers::CONTROL)?;
+			assert!(first.contains("revision-16"));
+			assert!(!second.contains("revision-16"));
+			assert_eq!(
+				press(KeyCode::PageUp, KeyModifiers::SHIFT)?,
+				first
+			);
+			assert_eq!(
+				press(KeyCode::PageDown, KeyModifiers::SHIFT)?,
+				second
+			);
+			assert_eq!(
+				press(KeyCode::Char(' '), KeyModifiers::NONE)?,
+				second
+			);
+			assert_eq!(
+				press(KeyCode::Char('u'), KeyModifiers::CONTROL)?,
+				first
+			);
+			assert_eq!(
+				press(KeyCode::Char('d'), KeyModifiers::CONTROL)?,
+				second
+			);
+			gitui.input_event(KeyCode::Esc, KeyModifiers::NONE);
+		}
+		Ok(())
+	}
+
+	#[test]
 	fn create_tag_uses_log_selection_or_status_head(
 	) -> anyhow::Result<()> {
 		let (dir, repo) = git2_testing::repo_init();

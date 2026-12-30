@@ -41,6 +41,7 @@ pub enum Navigation {
 pub enum KeyScope {
 	Blocked,
 	List,
+	RefPicker,
 	Log,
 	Tree,
 	Document,

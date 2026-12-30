@@ -118,6 +118,13 @@ impl KeySequence {
 		}
 		let character = character(key);
 		if pending.is_none() || character.is_none() {
+			// Preview shortcuts take priority over list motions only
+			// while the picker owns input.
+			if scope == KeyScope::RefPicker
+				&& keys.preview_page(&key).is_some()
+			{
+				return Some(ResolvedKey::Key(key));
+			}
 			if let Some((_, action)) = keys
 				.motions()
 				.into_iter()

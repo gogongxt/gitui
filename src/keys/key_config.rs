@@ -97,6 +97,13 @@ impl KeyConfig {
 		hint
 	}
 
+	pub fn primary_hint(&self, keys: &KeyBindings) -> String {
+		keys.0.first().map_or_else(
+			|| "unbound".to_owned(),
+			|&key| self.get_hint(key),
+		)
+	}
+
 	pub fn get_hints(&self, keys: &KeyBindings) -> String {
 		use itertools::Itertools;
 		if keys.0.is_empty() {

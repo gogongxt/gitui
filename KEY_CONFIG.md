@@ -44,12 +44,12 @@ Start typing a name immediately. For example, `t` then `v3.2` filters tags; the 
 | --- | --- | --- |
 | `↓` / `↑` or `Ctrl+n` / `Ctrl+p` | Next / previous result | `popup_down` / `popup_up`, `ref_next` / `ref_prev` |
 | `Tab` / `Shift+Tab` | Switch between local and remote branches, keeping the filter | `tab_toggle` / `tab_toggle_reverse` |
-| `Shift+PageDown` / `Shift+PageUp` | Page down / up in the history preview without moving the selection, in both search and actions mode | `ref_preview_down` / `ref_preview_up` |
+| `Ctrl+d` / `Ctrl+u` or `Shift+PageDown` / `Shift+PageUp` | Page down / up in the history preview without moving the selection, in both search and actions mode | `ref_preview_down` / `ref_preview_up` |
 | `Enter` | Check out the selection. A tag detaches HEAD and requires a clean working tree and index. | `enter` |
 | `Space` | Switch between typing and actions | `ref_actions` |
 | `Esc` | Close the picker | `exit_popup` |
 
-`PageDown` / `PageUp` move through the results.
+`PageDown` / `PageUp` move through the results. `Ctrl+d` / `Ctrl+u` scroll the preview by a full page instead of moving the list by half a page. Setting `ref_preview_down` or `ref_preview_up` replaces both shortcuts for that direction in the picker only.
 
 In **actions** mode, `gg` / `G` and your list motions work. Press `.` to see more commands, or `Space` to resume typing.
 

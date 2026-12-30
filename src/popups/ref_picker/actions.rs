@@ -286,7 +286,7 @@ impl RefPicker {
 		push(cmd::close_popup(config), true);
 		if all {
 			push(cmd::ref_move(config), valid);
-			push(cmd::ref_preview(config), valid);
+			push(cmd::ref_preview(config, false), valid);
 		}
 	}
 }

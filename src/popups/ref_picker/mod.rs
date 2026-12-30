@@ -362,10 +362,8 @@ impl RefPicker {
 
 	fn move_key(&mut self, key: &KeyEvent) -> bool {
 		let keys = &self.key_config.keys;
-		if key_match(key, keys.ref_preview_down) {
-			self.preview_scroll.page(Navigation::PageDown);
-		} else if key_match(key, keys.ref_preview_up) {
-			self.preview_scroll.page(Navigation::PageUp);
+		if let Some(page) = keys.preview_page(key) {
+			self.preview_scroll.page(page);
 		} else if key_match(key, keys.page_down) {
 			self.page(Navigation::PageDown);
 		} else if key_match(key, keys.page_up) {
@@ -423,7 +421,7 @@ impl RefPicker {
 impl Component for RefPicker {
 	fn key_scope(&self) -> KeyScope {
 		if self.actions {
-			KeyScope::List
+			KeyScope::RefPicker
 		} else {
 			KeyScope::Blocked
 		}

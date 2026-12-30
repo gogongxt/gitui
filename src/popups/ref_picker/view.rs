@@ -130,7 +130,8 @@ impl RefPicker {
 		}
 		let config = &self.key_config;
 		let movement = strings::commands::ref_move(config).name;
-		let preview = strings::commands::ref_preview(config).name;
+		let preview =
+			strings::commands::ref_preview(config, true).name;
 		let navigation =
 			if movement.width() + preview.width() + 6 <= width {
 				format!(" {movement}  {preview} ")

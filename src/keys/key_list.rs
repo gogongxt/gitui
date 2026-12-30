@@ -50,6 +50,15 @@ const PREVIOUS: [GituiKeyEvent; 3] = [
 	GituiKeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
 ];
 
+const PREVIEW_UP: [GituiKeyEvent; 2] = [
+	GituiKeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+	GituiKeyEvent::new(KeyCode::PageUp, KeyModifiers::SHIFT),
+];
+const PREVIEW_DOWN: [GituiKeyEvent; 2] = [
+	GituiKeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+	GituiKeyEvent::new(KeyCode::PageDown, KeyModifiers::SHIFT),
+];
+
 // A single binding in key_bindings.ron replaces that action's defaults.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(from = "GituiKeyEvent")]
@@ -196,8 +205,6 @@ define_keys! {
 	ref_actions: KeyCode::Char(' ');
 	ref_next: KeyCode::Char('n'), CONTROL;
 	ref_prev: KeyCode::Char('p'), CONTROL;
-	ref_preview_up: KeyCode::PageUp, SHIFT;
-	ref_preview_down: KeyCode::PageDown, SHIFT;
 	push: KeyCode::Char('p');
 	force_push: KeyCode::Char('P'), SHIFT;
 	undo_commit: KeyCode::Char('U'), SHIFT;
@@ -228,6 +235,8 @@ define_keys! {
 	log_jump_head: KeyCode::Char('h'), ALT;
 
 	@multiple
+	ref_preview_up: PREVIEW_UP;
+	ref_preview_down: PREVIEW_DOWN;
 	log_match_next: NEXT;
 	log_match_prev: PREVIOUS;
 	diff_hunk_next: NEXT;
@@ -235,9 +244,20 @@ define_keys! {
 }
 
 impl KeysListPatch {
-	fn reserved_in_pane(&self, key: GituiKeyEvent) -> bool {
-		// Popup navigation and commit history have their own focus.
-		let modal = [
+	fn reserved_except(
+		&self,
+		key: GituiKeyEvent,
+		other_scopes: &[Option<GituiKeyEvent>],
+	) -> bool {
+		let shared =
+			other_scopes.iter().filter(|&&k| k == Some(key)).count();
+		self.singles().filter(|&k| k == key).count() > shared
+	}
+
+	fn configure_aliases(&mut self, keys: &mut KeysList) {
+		let outside_picker: &[_] =
+			&[self.half_page_up, self.half_page_down, self.commit];
+		let modal: &[_] = &[
 			self.popup_up,
 			self.popup_down,
 			self.ref_next,
@@ -245,24 +265,35 @@ impl KeysListPatch {
 			self.ref_actions,
 			self.commit_history_next,
 		];
-		let shared =
-			modal.into_iter().filter(|k| *k == Some(key)).count();
-		self.singles().filter(|&k| k == key).count() > shared
-	}
-
-	fn configure_aliases(&self, keys: &mut KeysList) {
-		for (bindings, opposite) in [
-			(&mut keys.log_match_next, &self.log_match_prev),
-			(&mut keys.log_match_prev, &self.log_match_next),
-			(&mut keys.diff_hunk_next, &self.diff_hunk_prev),
-			(&mut keys.diff_hunk_prev, &self.diff_hunk_next),
+		for (bindings, opposite, shared) in [
+			(
+				&mut keys.ref_preview_up,
+				&self.ref_preview_down,
+				outside_picker,
+			),
+			(
+				&mut keys.ref_preview_down,
+				&self.ref_preview_up,
+				outside_picker,
+			),
+			(&mut keys.log_match_next, &self.log_match_prev, modal),
+			(&mut keys.log_match_prev, &self.log_match_next, modal),
+			(&mut keys.diff_hunk_next, &self.diff_hunk_prev, modal),
+			(&mut keys.diff_hunk_prev, &self.diff_hunk_next, modal),
 		] {
 			bindings.0.retain(|key| {
-				!self.reserved_in_pane(*key)
+				!self.reserved_except(*key, shared)
 					&& !opposite
 						.as_ref()
 						.is_some_and(|g| g.0.contains(key))
 			});
+		}
+		// Picker overrides must not reserve a motion in other panes.
+		if let Some(up) = self.ref_preview_up.take() {
+			keys.ref_preview_up = up;
+		}
+		if let Some(down) = self.ref_preview_down.take() {
+			keys.ref_preview_down = down;
 		}
 	}
 }
@@ -292,6 +323,7 @@ impl KeysList {
 			patch.page_up = None;
 			patch.page_down = None;
 		}
+		patch.configure_aliases(self);
 		let unbound =
 			GituiKeyEvent::new(KeyCode::Null, KeyModifiers::NONE);
 		for (binding, custom) in [
@@ -306,7 +338,6 @@ impl KeysList {
 				*binding = unbound;
 			}
 		}
-		patch.configure_aliases(self);
 		self.apply(patch);
 		let sequences = std::mem::take(&mut self.sequences);
 		for (keys, action) in sequences {
@@ -368,6 +399,16 @@ impl KeysList {
 			KeyModifiers::CONTROL,
 		);
 		self.tab_toggle == tab && self.log_jump_forward == ctrl_i
+	}
+
+	pub fn preview_page(&self, key: &KeyEvent) -> Option<Navigation> {
+		if self.ref_preview_up.matches(key) {
+			Some(Navigation::PageUp)
+		} else if self.ref_preview_down.matches(key) {
+			Some(Navigation::PageDown)
+		} else {
+			None
+		}
 	}
 
 	pub const fn motions(&self) -> [(GituiKeyEvent, Navigation); 6] {
@@ -511,6 +552,28 @@ mod tests {
 			assert_eq!(keys.page_down.code, KeyCode::PageDown);
 			assert_eq!(keys.motions(), KeysList::default().motions());
 		}
+		Ok(())
+	}
+
+	#[test]
+	fn preview_aliases_respect_picker_remaps_only_in_the_picker(
+	) -> anyhow::Result<()> {
+		let keys = keymap(
+			r#"(
+			ref_next: Some((code: Char('d'), modifiers: "CONTROL")),
+			half_page_up: Some((code: Char('u'), modifiers: "CONTROL")),
+		)"#,
+		)?;
+		assert_eq!(keys.ref_preview_down.0, [PREVIEW_DOWN[1]]);
+		assert_eq!(keys.ref_preview_up.0, PREVIEW_UP);
+		let keys = keymap(
+			r#"(
+			ref_preview_down: Some((code: Char('u'), modifiers: "CONTROL")),
+		)"#,
+		)?;
+		assert_eq!(keys.ref_preview_up.0, [PREVIEW_UP[1]]);
+		assert_eq!(keys.ref_preview_down.0, [PREVIEW_UP[0]]);
+		assert_eq!(keys.motions(), KeysList::default().motions());
 		Ok(())
 	}
 

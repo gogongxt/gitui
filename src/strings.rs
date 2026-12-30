@@ -814,12 +814,22 @@ pub mod commands {
 		)
 	}
 
-	pub fn ref_preview(config: &SharedKeyConfig) -> CommandText {
+	pub fn ref_preview(
+		config: &SharedKeyConfig,
+		compact: bool,
+	) -> CommandText {
+		let hint = |keys| {
+			if compact {
+				config.primary_hint(keys)
+			} else {
+				config.get_hints(keys)
+			}
+		};
 		CommandText::new(
 			format!(
 				"Preview [{} {}]",
-				config.get_hint(config.keys.ref_preview_up),
-				config.get_hint(config.keys.ref_preview_down)
+				hint(&config.keys.ref_preview_up),
+				hint(&config.keys.ref_preview_down)
 			),
 			"page up or down in the branch or tag history preview",
 			CMD_GROUP_BRANCHES,
