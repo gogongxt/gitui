@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## [v3.4] - 2026-12-30
+
+Browse branches and tags from any tab, review checkouts before switching, and keep Log searches active when changing the history scope.
+
+### Branches and tags
+* Press `b` for branches or `t` for tags. One floating picker replaces the separate `t` and `T` actions. Type to filter, use `Tab` to switch between local and remote branches, and press `Space` for actions.
+* Preview the selected branch or tag's history in the background. Page through it with `Ctrl+d` / `Ctrl+u` without moving the selection or changing the filter. In tag actions, `s` shows the commit in Log without checking it out.
+
+### Checkout
+* In Log, `c` replaces `Shift+s` for checkout. Review the selected commit, branch or tag before pressing `Enter` to confirm. Cancel to keep the current selection and filter. Creating a branch also asks before switching.
+* Commit and tag checkouts warn about detached HEAD. Branch switches default to keeping local edits and reject a changed branch tip before discarding anything.
+
+### Log search
+* Reopen search with `f` or your configured `log_find` key to edit the last confirmed query and options. `Ctrl+u` clears the input. Canceling edits or backing out of the `Ctrl+j` hash field preserves the previous text. The placeholder is muted, not the log behind it.
+* `Alt+p` switches between all refs and HEAD history, even inside the search editor. Counts and highlights follow the visible history. GitUI reuses all-ref results when possible and waits for the full history before rescanning. Late results no longer override an explicit jump.
+
+### Fixes
+* Scrollbars reflect the visible rows and scroll position, including in long histories and after resizing. Popups stay within the terminal bounds.
+* Remote branch deletion uses the confirmed remote and full ref, including branch names with slashes and custom fetch mappings.
+
 ## [v3.3] - 2026-12-29
 
 Jump through history, file trees and diffs with Vim-style shortcuts. Both the default and Vim layouts support the new keys.
