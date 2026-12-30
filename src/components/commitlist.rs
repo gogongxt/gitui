@@ -132,7 +132,7 @@ impl CommitList {
 		self.items.set_graph_rows(rows);
 	}
 
-	pub fn refs(&self) -> &LogRefs {
+	pub const fn refs(&self) -> &Arc<LogRefs> {
 		&self.refs
 	}
 
@@ -141,6 +141,7 @@ impl CommitList {
 		refs: Arc<LogRefs>,
 		commits: Vec<CommitId>,
 		preview: Vec<asyncgit::sync::CommitInfo>,
+		highlights: Option<Rc<IndexSet<CommitId>>>,
 	) {
 		let previous = self.selected_entry().map(|e| e.id);
 		self.refs = refs;
@@ -151,9 +152,7 @@ impl CommitList {
 			.and_then(|id| self.commits.get_index_of(&id))
 			.unwrap_or(0);
 		self.marked.clear();
-		self.match_positions.clear();
-		self.highlights = None;
-		self.fetch_commits();
+		self.set_highlighting(highlights);
 	}
 
 	///
@@ -230,34 +229,27 @@ impl CommitList {
 		if new_commits {
 			self.index_matches(start);
 		}
-
-		self.fetch_commits();
 	}
 
-	///
 	pub fn set_highlighting(
 		&mut self,
 		highlighting: Option<Rc<IndexSet<CommitId>>>,
 	) {
-		//note: set highlights to none if there is no highlight
-		self.highlights = if highlighting
-			.as_ref()
-			.is_some_and(|set| set.is_empty())
-		{
-			None
-		} else {
-			highlighting
-		};
-
+		self.highlights = highlighting;
 		self.index_matches(0);
+		if self.match_positions.is_empty() {
+			// All matches may be outside the current HEAD history.
+			self.highlights = None;
+		}
+	}
+
+	pub fn jump_to_nearest_match(&mut self) {
 		if let Some(&closest) =
 			self.match_positions.iter().min_by_key(|&&i| {
 				(i.abs_diff(self.selection), i < self.selection)
 			}) {
 			self.jump(closest, true);
 		}
-
-		self.fetch_commits();
 	}
 
 	///

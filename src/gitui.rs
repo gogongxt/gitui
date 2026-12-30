@@ -736,6 +736,54 @@ mod tests {
 	}
 
 	#[test]
+	fn log_search_remembers_confirmed_input_not_canceled_edits(
+	) -> anyhow::Result<()> {
+		let (dir, _repo) = git2_testing::repo_init();
+		let mut keys = KeyConfig::default();
+		keys.keys.log_find.code = KeyCode::Char('/');
+		let mut gitui = test_app(dir.path().to_owned().into(), &keys);
+		let mut terminal = Terminal::new(TestBackend::new(90, 24))?;
+		let key = |c| KeyCode::Char(c);
+		let mut send = |code, modifiers| -> anyhow::Result<String> {
+			gitui.input_event(code, modifiers);
+			gitui.draw(&mut terminal)?;
+			Ok(terminal.backend().to_string())
+		};
+		let plain = KeyModifiers::NONE;
+		let ctrl = KeyModifiers::CONTROL;
+		send(key('2'), plain)?;
+		assert!(send(key('/'), plain)?.contains("search text"));
+		send(key('A'), KeyModifiers::SHIFT)?;
+		send(key('中'), plain)?;
+		send(KeyCode::Down, plain)?;
+		send(key(' '), plain)?;
+		send(KeyCode::Down, plain)?;
+		send(key(' '), plain)?;
+		send(KeyCode::Enter, plain)?;
+		let reopened = send(key('/'), plain)?;
+		assert!(reopened.contains("│A中"));
+		assert!(reopened.contains("[X] fuzzy search"));
+		assert!(reopened.contains("[X] case sensitive"));
+		assert!(send(key('x'), plain)?.contains("│A中x"));
+		assert!(send(key('j'), ctrl)?.contains("commit sha"));
+		send(key('a'), plain)?;
+		assert!(send(KeyCode::Esc, plain)?.contains("│A中x"));
+		let toggled = send(key('p'), KeyModifiers::ALT)?;
+		assert!(toggled.contains(" HEAD ["));
+		assert!(toggled.contains("│A中x"));
+		assert!(send(key('u'), ctrl)?.contains("search text"));
+		assert!(send(KeyCode::Enter, plain)?.contains("search text"));
+		send(KeyCode::Down, plain)?;
+		send(key(' '), plain)?;
+		assert!(send(KeyCode::Esc, plain)?.contains("'A中'"));
+		assert!(!send(KeyCode::Esc, plain)?.contains("'A中'"));
+		let restored = send(key('/'), plain)?;
+		assert!(restored.contains("│A中 "));
+		assert!(restored.contains("[X] fuzzy search"));
+		Ok(())
+	}
+
+	#[test]
 	fn log_tab_only_moves_forward_when_a_destination_exists(
 	) -> anyhow::Result<()> {
 		let (dir, repo) = git2_testing::repo_init();

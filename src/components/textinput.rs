@@ -15,6 +15,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::{Block, Borders};
 use ratatui::{
 	layout::{Alignment, Rect},
+	style::{Modifier, Style},
 	widgets::{Clear, Paragraph},
 	Frame,
 };
@@ -43,7 +44,6 @@ type TextAreaComponent = TextArea<'static>;
 pub struct TextInputComponent {
 	title: String,
 	default_msg: String,
-	selected: Option<bool>,
 	msg: OnceCell<String>,
 	show_char_count: bool,
 	theme: SharedTheme,
@@ -71,7 +71,6 @@ impl TextInputComponent {
 			show_char_count,
 			title: title.to_string(),
 			default_msg: default_msg.to_string(),
-			selected: None,
 			input_type: InputType::Multiline,
 			current_area: Cell::new(Rect::default()),
 			embed: false,
@@ -133,14 +132,21 @@ impl TextInputComponent {
 		self.embed = true;
 	}
 
-	///
-	pub const fn enabled(&mut self, enable: bool) {
-		self.selected = Some(enable);
+	pub fn set_focused(&mut self, focused: bool) {
+		if let Some(ta) = &mut self.textarea {
+			let style = self.theme.text(focused, false);
+			ta.set_style(style);
+			ta.set_cursor_line_style(style);
+			ta.set_cursor_style(if focused {
+				Style::default().add_modifier(Modifier::REVERSED)
+			} else {
+				Style::default()
+			});
+		}
 	}
 
 	fn show_inner_textarea(&mut self) {
-		//	create the textarea and then load it with the text
-		//	from self.msg
+		self.select_state = SelectionState::NotSelecting;
 		let lines: Vec<String> = self
 			.msg
 			.get()
@@ -158,23 +164,17 @@ impl TextInputComponent {
 			text_area
 				.set_cursor_line_style(self.theme.text(true, false));
 			text_area.set_placeholder_text(self.default_msg.clone());
-			text_area.set_placeholder_style(
-				self.theme
-					.text(self.selected.unwrap_or_default(), false),
-			);
-			text_area.set_style(
-				self.theme.text(self.selected.unwrap_or(true), false),
-			);
+			text_area
+				.set_placeholder_style(self.theme.text(false, false));
+			text_area.set_style(self.theme.text(true, false));
 
 			if !self.embed {
 				text_area.set_block(
 					Block::default()
 						.borders(Borders::ALL)
 						.border_style(
-							ratatui::style::Style::default()
-								.add_modifier(
-									ratatui::style::Modifier::BOLD,
-								),
+							Style::default()
+								.add_modifier(Modifier::BOLD),
 						)
 						.title(self.title.clone()),
 				);

@@ -114,6 +114,10 @@ impl AsyncCommitFilterJob {
 				.collect::<Vec<(usize, CommitId)>>()
 				.par_chunks(1000)
 				.filter_map(|c| {
+					if self.cancellation_flag.load(Ordering::Relaxed)
+					{
+						return None;
+					}
 					//TODO: error log repo open errors
 					sync::repo(repo_path).ok().map(|repo| {
 						c.iter()

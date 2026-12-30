@@ -137,7 +137,8 @@ pub enum InternalEvent {
 	///
 	OpenFuzzyFinder(Vec<String>),
 	///
-	OpenLogSearchPopup,
+	OpenLogSearchPopup(LogFilterSearchOptions),
+	ToggleLogScope,
 	///
 	FuzzyFinderChanged(String),
 	///

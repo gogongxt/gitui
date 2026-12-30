@@ -93,7 +93,9 @@ In Log and Diff, `]` moves down and `[` moves up, without wrapping. Log jumps us
 
 `PageUp` and `PageDown` remain available. `1`–`6` switch tabs immediately.
 
-Start a Log search with `f` (or your `log_find` key, such as `/`). Results wrap at both ends. While a search is active, `p` goes to the previous result instead of opening Push Tags. Exit the search to use `p` for Push Tags again.
+Open Log search with `f` (or your `log_find` key, such as `/`). The editor remembers the last confirmed text and options for this session. Type to append, or press `Ctrl+u` (`log_clear_search`) to clear the input. `Enter` runs the search. `Esc` or `exit_popup` cancels edits without changing the active search. `Ctrl+j` opens the commit hash field; cancel it to return to your draft.
+
+`Alt+p` switches between all refs and HEAD history without clearing the search. Matches and counts follow the visible history. Results wrap at both ends. While a search is active, `p` goes to the previous result instead of opening Push Tags. Use `exit_popup` in Log to exit the search and restore Push Tags.
 
 Diff hunks stop at the first and last hunk. In the Vim layout, `Ctrl+n` / `Ctrl+p` jump between hunks when the Diff has focus and move down / up in popups. Setting any of the four Log match or Diff hunk fields above replaces just that action's default keys. Popup keys (`popup_down` / `popup_up`) are independent.
 

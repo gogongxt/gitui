@@ -18,8 +18,8 @@ use crate::{
 		CompareCommitsPopup, ConfirmPopup, CreateBranchPopup,
 		CreateRemotePopup, ExternalEditorPopup, FetchPopup,
 		FileRevlogPopup, FuzzyFindPopup, GotoLinePopup, HelpPopup,
-		InspectCommitPopup, LogSearchPopupPopup, MsgPopup,
-		OptionsPopup, PullPopup, PushPopup, PushTagsPopup, RefPicker,
+		InspectCommitPopup, LogSearchPopup, MsgPopup, OptionsPopup,
+		PullPopup, PushPopup, PushTagsPopup, RefPicker,
 		RemoteListPopup, RenameBranchPopup, RenameRemotePopup,
 		ResetPopup, RevisionFilesPopup, StashMsgPopup,
 		SubmodulesListPopup, TagCommitPopup, TagTarget,
@@ -86,7 +86,7 @@ pub struct App {
 	external_editor_popup: ExternalEditorPopup,
 	revision_files_popup: RevisionFilesPopup,
 	fuzzy_find_popup: FuzzyFindPopup,
-	log_search_popup: LogSearchPopupPopup,
+	log_search_popup: LogSearchPopup,
 	push_popup: PushPopup,
 	push_tags_popup: PushTagsPopup,
 	pull_popup: PullPopup,
@@ -225,7 +225,7 @@ impl App {
 			ref_picker: RefPicker::new(&env),
 			options_popup: OptionsPopup::new(&env),
 			submodule_popup: SubmodulesListPopup::new(&env),
-			log_search_popup: LogSearchPopupPopup::new(&env),
+			log_search_popup: LogSearchPopup::new(&env),
 			fuzzy_find_popup: FuzzyFindPopup::new(&env),
 			do_quit: QuitState::None,
 			cmdbar: RefCell::new(CommandBar::new(
@@ -960,10 +960,14 @@ impl App {
 				flags
 					.insert(NeedsUpdate::ALL | NeedsUpdate::COMMANDS);
 			}
-			InternalEvent::OpenLogSearchPopup => {
-				self.log_search_popup.open()?;
-				flags
-					.insert(NeedsUpdate::ALL | NeedsUpdate::COMMANDS);
+			InternalEvent::OpenLogSearchPopup(query) => {
+				self.log_search_popup
+					.open(query, self.revlog.scope())?;
+				flags.insert(NeedsUpdate::COMMANDS);
+			}
+			InternalEvent::ToggleLogScope => {
+				self.revlog.toggle_graph()?;
+				self.log_search_popup.set_scope(self.revlog.scope());
 			}
 			InternalEvent::OptionSwitched(o) => {
 				match o {
@@ -1018,7 +1022,7 @@ impl App {
 				self.reset_popup.open(id)?;
 			}
 			InternalEvent::CommitSearch(options) => {
-				self.revlog.search(options);
+				self.revlog.search(options)?;
 			}
 			InternalEvent::OpenGotoLinePopup(max_line) => {
 				self.goto_line_popup.open(max_line);

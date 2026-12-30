@@ -18,7 +18,7 @@ use asyncgit::{
 	asyncjob::AsyncSingleJob,
 	sync::{
 		self, filter_commit_by_search, CommitId, LogFilterSearch,
-		LogFilterSearchOptions, RepoPathRef,
+		LogFilterSearchOptions, RepoPathRef, SearchFields,
 	},
 	AsyncCommitFilterJob, AsyncGitNotification, AsyncLog,
 	CommitFilesParams, LogLandmark, LogScope, ProgressPercent,
@@ -43,21 +43,62 @@ use std::{
 };
 use sync::CommitTags;
 
-struct LogSearchResult {
-	options: LogFilterSearchOptions,
-	duration: Duration,
-}
-
-//TODO: deserves its own component
 enum LogSearch {
 	Off,
-	Searching(
-		AsyncSingleJob<AsyncCommitFilterJob>,
-		LogFilterSearchOptions,
-		Option<ProgressPercent>,
-		Arc<AtomicBool>,
-	),
-	Results(LogSearchResult),
+	WaitingForLog,
+	Searching {
+		job: AsyncSingleJob<AsyncCommitFilterJob>,
+		cancel: Arc<AtomicBool>,
+		progress: Option<ProgressPercent>,
+		scope: LogScope,
+	},
+	Results {
+		matches: Rc<IndexSet<CommitId>>,
+		duration: Duration,
+		scope: LogScope,
+	},
+}
+
+impl LogSearch {
+	fn cancel(&mut self) {
+		if let Self::Searching { cancel, .. } = self {
+			cancel.store(true, Ordering::Relaxed);
+		}
+		*self = Self::Off;
+	}
+
+	fn restart(&mut self) {
+		self.cancel();
+		*self = Self::WaitingForLog;
+	}
+
+	fn on_log_replaced(
+		&mut self,
+		same_walk: bool,
+		scope: LogScope,
+	) -> Option<Rc<IndexSet<CommitId>>> {
+		let (searched, matches) = match self {
+			Self::Off | Self::WaitingForLog => return None,
+			Self::Searching { scope, .. } => (*scope, None),
+			Self::Results { scope, matches, .. } => {
+				(*scope, Some(Rc::clone(matches)))
+			}
+		};
+		// HEAD is a subset of the all-refs walk, never the reverse.
+		if same_walk
+			&& (searched == scope || searched == LogScope::AllRefs)
+		{
+			matches
+		} else {
+			self.restart();
+			None
+		}
+	}
+}
+
+enum JumpTarget {
+	Commit(CommitId),
+	NearestMatch,
 }
 
 /// Top-level revlog tab that ties together the commit list, details, and search.
@@ -66,8 +107,9 @@ pub struct Revlog {
 	commit_details: CommitDetailsComponent,
 	list: CommitList,
 	git_log: AsyncLog,
+	query: LogFilterSearchOptions,
 	search: LogSearch,
-	ref_target: Option<CommitId>,
+	pending_jump: Option<JumpTarget>,
 	queue: Queue,
 	visible: bool,
 	key_config: SharedKeyConfig,
@@ -89,8 +131,16 @@ impl Revlog {
 				&env.sender_git,
 				None,
 			),
+			query: LogFilterSearchOptions {
+				// Searching filenames requires a diff per commit.
+				fields: SearchFields::MESSAGE_SUMMARY
+					| SearchFields::MESSAGE_BODY
+					| SearchFields::AUTHORS
+					| SearchFields::COMMIT_HASHES,
+				..LogFilterSearchOptions::default()
+			},
 			search: LogSearch::Off,
-			ref_target: None,
+			pending_jump: None,
 			visible: false,
 			key_config: env.key_config.clone(),
 			sender: env.sender_git.clone(),
@@ -102,12 +152,23 @@ impl Revlog {
 	///
 	pub fn any_work_pending(&self) -> bool {
 		self.git_log.is_pending()
-			|| self.is_search_pending()
+			|| (self.visible && self.is_search_pending())
 			|| self.commit_details.any_work_pending()
 	}
 
 	const fn is_search_pending(&self) -> bool {
-		matches!(self.search, LogSearch::Searching(_, _, _, _))
+		matches!(
+			self.search,
+			LogSearch::WaitingForLog | LogSearch::Searching { .. }
+		)
+	}
+
+	pub fn toggle_graph(&mut self) -> Result<()> {
+		self.pending_jump = self
+			.is_in_search_mode()
+			.then_some(JumpTarget::NearestMatch);
+		self.list.toggle_graph();
+		self.update_view()
 	}
 
 	///
@@ -120,35 +181,61 @@ impl Revlog {
 		Ok(())
 	}
 
-	// Receiving the end of a slow walk must not start another ref scan.
-	fn update_view(&mut self) -> Result<()> {
-		let scope = if self.list.is_graph_visible() {
+	pub const fn scope(&self) -> LogScope {
+		if self.list.is_graph_visible() {
 			LogScope::AllRefs
 		} else {
 			LogScope::Head
-		};
+		}
+	}
+
+	// Receiving the end of a slow walk must not start another ref scan.
+	fn update_view(&mut self) -> Result<()> {
+		let scope = self.scope();
 		// A walk may finish between taking a batch and checking the target.
 		let pending = self.git_log.is_pending();
 		let batch = self.git_log.extract_window(scope)?;
 		if let Some(refs) = batch.refs {
-			self.cancel_search();
-			self.search = LogSearch::Off;
-			self.list.replace_log(refs, batch.commits, batch.preview);
+			// Both scopes share one ref snapshot until a new walk starts.
+			let same_walk = Arc::ptr_eq(&refs, self.list.refs());
+			let matches =
+				self.search.on_log_replaced(same_walk, scope);
+			self.list.replace_log(
+				refs,
+				batch.commits,
+				batch.preview,
+				matches,
+			);
 		} else {
 			self.list.refresh_extend_data(batch.commits);
 		}
 
-		if let Some(id) = self.ref_target.take() {
-			if let Err(error) = self.list.select_commit(id) {
-				if pending {
-					self.ref_target = Some(id);
-				} else {
-					self.queue.push(InternalEvent::ShowErrorMsg(
-						error.to_string(),
-					));
+		if !pending && matches!(self.search, LogSearch::WaitingForLog)
+		{
+			self.start_search(scope);
+		}
+
+		// A ref or hash jump takes precedence over a background search.
+		match self.pending_jump {
+			Some(JumpTarget::Commit(id)) => {
+				if let Err(error) = self.select_commit(id) {
+					if !pending {
+						self.pending_jump = None;
+						self.queue.push(InternalEvent::ShowErrorMsg(
+							error.to_string(),
+						));
+					}
 				}
 			}
+			Some(JumpTarget::NearestMatch)
+				if !self.is_search_pending() =>
+			{
+				self.pending_jump = None;
+				self.list.jump_to_nearest_match();
+			}
+			_ => (),
 		}
+		self.list.fetch_commits();
 
 		if self.list.is_graph_visible() && !self.list.is_graph_ready()
 		{
@@ -216,8 +303,7 @@ impl Revlog {
 				AsyncGitNotification::CommitFiles
 				| AsyncGitNotification::Log => self.update_view()?,
 				AsyncGitNotification::CommitFilter => {
-					self.update_search_state();
-					if !self.is_search_pending() {
+					if self.update_search_state() {
 						self.update_view()?;
 					}
 				}
@@ -249,18 +335,26 @@ impl Revlog {
 
 	///
 	pub fn select_commit(&mut self, id: CommitId) -> Result<()> {
-		self.list.select_commit(id)
+		self.list.select_commit(id)?;
+		self.pending_jump = None;
+		Ok(())
 	}
 
 	/// A ref may live outside the current branch or in a later walk batch.
 	pub fn show_ref(&mut self, id: CommitId) -> Result<()> {
-		if self.list.select_commit(id).is_err() {
+		if self.select_commit(id).is_err() {
 			if !self.list.is_graph_visible() {
 				self.list.toggle_graph();
 			}
-			self.ref_target = Some(id);
+			self.pending_jump = Some(JumpTarget::Commit(id));
 		}
 		self.update_view()
+	}
+
+	const fn cancel_ref_jump(&mut self) {
+		if matches!(self.pending_jump, Some(JumpTarget::Commit(_))) {
+			self.pending_jump = None;
+		}
 	}
 
 	fn revert_commit(&self) -> Result<()> {
@@ -284,106 +378,75 @@ impl Revlog {
 		}
 	}
 
-	pub fn search(&mut self, options: LogFilterSearchOptions) {
-		if !self.can_start_search() {
-			return;
-		}
-
-		if matches!(
-			self.search,
-			LogSearch::Off | LogSearch::Results(_)
-		) {
-			log::info!("start search: {options:?}");
-
-			let filter = filter_commit_by_search(
-				LogFilterSearch::new(options.clone()),
-			);
-
-			let cancellation_flag = Arc::new(AtomicBool::new(false));
-
-			let job = AsyncSingleJob::new(self.sender.clone());
-			job.spawn(AsyncCommitFilterJob::new(
-				self.repo.borrow().clone(),
-				self.list.copy_items(),
-				filter,
-				Arc::clone(&cancellation_flag),
-			));
-
-			self.search = LogSearch::Searching(
-				job,
-				options,
-				None,
-				Arc::clone(&cancellation_flag),
-			);
-
-			self.list.set_highlighting(None);
-		}
+	pub fn search(
+		&mut self,
+		query: LogFilterSearchOptions,
+	) -> Result<()> {
+		self.search.restart();
+		self.pending_jump = Some(JumpTarget::NearestMatch);
+		self.query = query;
+		self.list.set_highlighting(None);
+		self.update_view()
 	}
 
-	fn cancel_search(&mut self) -> bool {
-		if let LogSearch::Searching(_, _, _, cancellation_flag) =
-			&self.search
-		{
-			cancellation_flag.store(true, Ordering::Relaxed);
-			self.list.set_highlighting(None);
-			return true;
-		}
-
-		false
+	fn start_search(&mut self, scope: LogScope) {
+		let filter = filter_commit_by_search(LogFilterSearch::new(
+			self.query.clone(),
+		));
+		let cancel = Arc::new(AtomicBool::new(false));
+		// Each query owns its result slot. Late notifications from a
+		// canceled job can only wake the current one.
+		let job = AsyncSingleJob::new(self.sender.clone());
+		job.spawn(AsyncCommitFilterJob::new(
+			self.repo.borrow().clone(),
+			self.list.copy_items(),
+			filter,
+			Arc::clone(&cancel),
+		));
+		self.search = LogSearch::Searching {
+			job,
+			cancel,
+			progress: None,
+			scope,
+		};
 	}
 
-	fn update_search_state(&mut self) {
-		match &mut self.search {
-			LogSearch::Off | LogSearch::Results(_) => (),
-			LogSearch::Searching(
-				search,
-				options,
-				progress,
-				cancel,
-			) => {
-				if search.is_pending() {
-					//update progress
-					*progress = search.progress();
-				} else if let Some(search) = search
-					.take_last()
-					.and_then(|search| search.result())
-				{
-					match search {
-						Ok(search) => {
-							let was_aborted =
-								cancel.load(Ordering::Relaxed);
-
-							self.search = if was_aborted {
-								LogSearch::Off
-							} else {
-								self.list.set_highlighting(Some(
-									Rc::new(
-										search
-											.result
-											.into_iter()
-											.collect::<IndexSet<_>>(),
-									),
-								));
-
-								LogSearch::Results(LogSearchResult {
-									options: options.clone(),
-									duration: search.duration,
-								})
-							};
-						}
-						Err(err) => {
-							self.queue.push(
-								InternalEvent::ShowErrorMsg(format!(
-									"search error: {err}",
-								)),
-							);
-
-							self.search = LogSearch::Off;
-						}
-					}
+	fn update_search_state(&mut self) -> bool {
+		let LogSearch::Searching {
+			job,
+			progress,
+			scope,
+			..
+		} = &mut self.search
+		else {
+			return false;
+		};
+		// The final notification is sent before the worker releases its pending lock.
+		let Some(result) =
+			job.take_last().and_then(|job| job.result())
+		else {
+			*progress = job.progress();
+			return false;
+		};
+		self.search = match result {
+			Ok(result) => {
+				let matches =
+					Rc::new(result.result.into_iter().collect());
+				self.list.set_highlighting(Some(Rc::clone(&matches)));
+				LogSearch::Results {
+					matches,
+					duration: result.duration,
+					scope: *scope,
 				}
 			}
-		}
+			Err(err) => {
+				self.queue.push(InternalEvent::ShowErrorMsg(
+					format!("search error: {err}"),
+				));
+				LogSearch::Off
+			}
+		};
+		true
 	}
 
 	const fn is_in_search_mode(&self) -> bool {
@@ -403,9 +466,14 @@ impl Revlog {
 	}
 
 	fn draw_search(&self, f: &mut Frame, area: Rect) {
+		let pattern = &self.query.search_pattern;
 		let (text, title) = match &self.search {
-			LogSearch::Searching(_, options, progress, _) => (
-				format!("'{}'", options.search_pattern.clone()),
+			LogSearch::WaitingForLog => (
+				format!("'{pattern}'"),
+				String::from("(loading history)"),
+			),
+			LogSearch::Searching { progress, .. } => (
+				format!("'{pattern}'"),
 				format!(
 					"({}%)",
 					progress
@@ -413,16 +481,12 @@ impl Revlog {
 						.unwrap_or_default()
 				),
 			),
-			LogSearch::Results(results) => {
+			LogSearch::Results { duration, .. } => {
 				let info = self.list.highlighted_selection_info();
 				let keys = &self.key_config.keys;
 
 				(
-					format!(
-						"'{}' (duration: {:?})",
-						results.options.search_pattern.clone(),
-						results.duration,
-					),
+					format!("'{pattern}' (duration: {duration:?})"),
 					format!(
 						"({}/{}) Prev [{}] Next [{}]",
 						info.0,
@@ -455,14 +519,6 @@ impl Revlog {
 				.alignment(Alignment::Left),
 			area,
 		);
-	}
-
-	const fn can_close_search(&self) -> bool {
-		self.is_in_search_mode() && !self.is_search_pending()
-	}
-
-	fn can_start_search(&self) -> bool {
-		!self.git_log.is_pending() && !self.is_search_pending()
 	}
 }
 
@@ -516,7 +572,7 @@ impl Component for Revlog {
 	}
 
 	fn navigate(&mut self, action: Navigation) -> Result<()> {
-		self.ref_target = None;
+		self.pending_jump = None;
 		let target = match action {
 			Navigation::NextMainline => {
 				Some((LogLandmark::Mainline, true))
@@ -555,7 +611,7 @@ impl Component for Revlog {
 	fn event(&mut self, ev: &Event) -> Result<EventState> {
 		if self.visible {
 			if let Event::Key(key) = ev {
-				self.ref_target = None;
+				self.cancel_ref_jump();
 				// Even a search with no other match owns `p` (Push Tags).
 				if let Some(forward) = self.match_direction(key) {
 					if self.list.jump_match(forward) {
@@ -573,6 +629,7 @@ impl Component for Revlog {
 			let event_used = self.list.event(ev)?;
 
 			if event_used.is_consumed() {
+				self.pending_jump = None;
 				self.update_view()?;
 				return Ok(EventState::Consumed);
 			}
@@ -588,8 +645,7 @@ impl Component for Revlog {
 			if let Event::Key(k) = ev {
 				if key_match(k, self.key_config.keys.log_toggle_graph)
 				{
-					self.list.toggle_graph();
-					self.update_view()?;
+					self.toggle_graph()?;
 					return Ok(EventState::Consumed);
 				} else if key_match(
 					k,
@@ -605,7 +661,7 @@ impl Component for Revlog {
 						try_or_popup!(
 							self,
 							"Jump to HEAD",
-							self.list.select_commit(id)
+							self.select_commit(id)
 						);
 						self.update_view()?;
 					}
@@ -621,11 +677,10 @@ impl Component for Revlog {
 					k,
 					self.key_config.keys.exit_popup,
 				) {
-					if self.is_search_pending() {
-						self.cancel_search();
-					} else if self.can_close_search() {
+					if self.is_in_search_mode() {
+						self.pending_jump = None;
+						self.search.cancel();
 						self.list.set_highlighting(None);
-						self.search = LogSearch::Off;
 						self.update_view()?;
 					}
 					return Ok(EventState::Consumed);
@@ -721,10 +776,12 @@ impl Component for Revlog {
 						},
 					);
 				} else if key_match(k, self.key_config.keys.log_find)
-					&& self.can_start_search()
 				{
-					self.queue
-						.push(InternalEvent::OpenLogSearchPopup);
+					self.queue.push(
+						InternalEvent::OpenLogSearchPopup(
+							self.query.clone(),
+						),
+					);
 					return Ok(EventState::Consumed);
 				} else if key_match(
 					k,
@@ -776,9 +833,7 @@ impl Component for Revlog {
 			CommandInfo::new(
 				strings::commands::log_close_search(&self.key_config),
 				true,
-				(self.visible
-					&& (self.can_close_search()
-						|| self.is_search_pending()))
+				(self.visible && self.is_in_search_mode())
 					|| force_all,
 			)
 			.order(order::PRIORITY),
@@ -861,7 +916,7 @@ impl Component for Revlog {
 		}
 		out.push(CommandInfo::new(
 			strings::commands::log_find_commit(&self.key_config),
-			self.can_start_search(),
+			true,
 			self.visible || force_all,
 		));
 
@@ -874,23 +929,191 @@ impl Component for Revlog {
 
 	fn hide(&mut self) {
 		self.visible = false;
-		self.ref_target = None;
+		self.cancel_ref_jump();
 		self.git_log.set_background();
 	}
 
 	fn show(&mut self) -> Result<()> {
 		self.visible = true;
-
-		self.update()?;
-
-		Ok(())
+		// Filter notifications are ignored while a different tab owns the view.
+		self.update_search_state();
+		self.update()
 	}
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crossbeam_channel::{unbounded, Receiver};
 	use crossterm::event::{KeyCode, KeyModifiers};
+	use std::{path::Path, time::Instant};
+
+	fn open_log(
+		path: &Path,
+	) -> Result<(Revlog, Receiver<AsyncGitNotification>)> {
+		let (sender_git, events) = unbounded();
+		let env = Environment {
+			sender_git,
+			..Environment::test_env()
+		};
+		env.repo.replace(path.to_owned().into());
+		let mut log = Revlog::new(&env);
+		log.show()?;
+		Ok((log, events))
+	}
+
+	fn settle(
+		log: &mut Revlog,
+		events: &Receiver<AsyncGitNotification>,
+	) -> Result<()> {
+		let deadline = Instant::now() + Duration::from_secs(5);
+		while log.git_log.is_pending() {
+			log.update_git(events.recv_deadline(deadline)?)?;
+		}
+		log.update_view()?;
+		while log.is_search_pending() {
+			log.update_git(events.recv_deadline(deadline)?)?;
+		}
+		Ok(())
+	}
+
+	fn query(pattern: &str) -> LogFilterSearchOptions {
+		LogFilterSearchOptions {
+			search_pattern: pattern.to_owned(),
+			..LogFilterSearchOptions::default()
+		}
+	}
+
+	#[test]
+	fn search_reuses_all_refs_matches_even_when_head_has_none(
+	) -> Result<()> {
+		let (dir, repo) = git2_testing::repo_init();
+		let head = repo.head()?.peel_to_commit()?;
+		let sig = repo.signature()?;
+		let outside = repo.commit(
+			Some("refs/heads/other"),
+			&sig,
+			&sig,
+			"initial outside",
+			&head.tree()?,
+			&[],
+		)?;
+		let (mut log, events) = open_log(dir.path())?;
+		log.search(query("initial"))?;
+		settle(&mut log, &events)?;
+		assert_eq!(log.list.highlighted_selection_info().1, 2);
+		log.toggle_graph()?;
+		assert_eq!(log.list.highlighted_selection_info(), (1, 1));
+		assert_eq!(log.selected_commit(), Some(head.id().into()));
+		log.toggle_graph()?;
+		assert_eq!(log.list.highlighted_selection_info().1, 2);
+		assert_eq!(log.selected_commit(), Some(head.id().into()));
+
+		log.search(query("outside"))?;
+		log.toggle_graph()?;
+		settle(&mut log, &events)?;
+		assert!(log.is_in_search_mode());
+		assert_eq!(log.list.highlighted_selection_info(), (0, 0));
+		log.toggle_graph()?;
+		assert_eq!(log.list.highlighted_selection_info(), (1, 1));
+		assert_eq!(log.selected_commit(), Some(outside.into()));
+		Ok(())
+	}
+
+	#[test]
+	fn search_expands_from_head_and_refreshes_after_refs_change(
+	) -> Result<()> {
+		let (dir, repo) = git2_testing::repo_init();
+		let head = repo.head()?.peel_to_commit()?;
+		let sig = repo.signature()?;
+		let outside = repo.commit(
+			Some("refs/heads/other"),
+			&sig,
+			&sig,
+			"outside",
+			&head.tree()?,
+			&[&head],
+		)?;
+		let (mut log, events) = open_log(dir.path())?;
+		log.toggle_graph()?;
+		log.search(query("outside"))?;
+		settle(&mut log, &events)?;
+		assert_eq!(log.list.highlighted_selection_info(), (0, 0));
+		log.toggle_graph()?;
+		settle(&mut log, &events)?;
+		assert_eq!(log.list.highlighted_selection_info(), (1, 1));
+		assert_eq!(log.selected_commit(), Some(outside.into()));
+
+		log.hide();
+		repo.commit(
+			Some("HEAD"),
+			&sig,
+			&sig,
+			"outside too",
+			&head.tree()?,
+			&[&head],
+		)?;
+		log.show()?;
+		settle(&mut log, &events)?;
+		assert_eq!(log.list.highlighted_selection_info().1, 2);
+		assert_eq!(log.query.search_pattern, "outside");
+		Ok(())
+	}
+
+	#[test]
+	fn search_refresh_does_not_override_an_explicit_ref_jump(
+	) -> Result<()> {
+		let (dir, repo) = git2_testing::repo_init();
+		let head = repo.head()?.peel_to_commit()?;
+		let sig = repo.signature()?;
+		let outside = repo.commit(
+			Some("refs/heads/other"),
+			&sig,
+			&sig,
+			"unrelated",
+			&head.tree()?,
+			&[&head],
+		)?;
+		let (mut log, events) = open_log(dir.path())?;
+		log.toggle_graph()?;
+		log.search(query("initial"))?;
+		settle(&mut log, &events)?;
+		log.show_ref(outside.into())?;
+		settle(&mut log, &events)?;
+		assert_eq!(log.scope(), LogScope::AllRefs);
+		assert_eq!(log.selected_commit(), Some(outside.into()));
+		assert_eq!(log.list.highlighted_selection_info(), (0, 1));
+		log.event(&Event::Key(KeyCode::Char('n').into()))?;
+		assert_eq!(log.selected_commit(), Some(head.id().into()));
+		Ok(())
+	}
+
+	#[test]
+	fn search_replacement_and_exit_ignore_late_notifications(
+	) -> Result<()> {
+		let (dir, _repo) = git2_testing::repo_init();
+		let (mut log, events) = open_log(dir.path())?;
+		settle(&mut log, &events)?;
+		log.search(query("initial"))?;
+		let LogSearch::Searching { cancel, .. } = &log.search else {
+			panic!("expected a running search");
+		};
+		let canceled = Arc::clone(cancel);
+		log.search(query("not-found"))?;
+		assert!(canceled.load(Ordering::Relaxed));
+		settle(&mut log, &events)?;
+		assert_eq!(log.list.highlighted_selection_info(), (0, 0));
+		assert_eq!(log.query.search_pattern, "not-found");
+
+		log.search(query("initial"))?;
+		log.event(&Event::Key(KeyCode::Esc.into()))?;
+		log.update_git(AsyncGitNotification::CommitFilter)?;
+		log.toggle_graph()?;
+		assert!(!log.is_in_search_mode());
+		assert_eq!(log.list.highlighted_selection_info(), (0, 0));
+		assert_eq!(log.query.search_pattern, "initial");
+		Ok(())
+	}
 
 	#[test]
 	fn search_owns_match_keys_even_without_a_destination(
@@ -898,10 +1121,11 @@ mod tests {
 		let env = Environment::test_env();
 		let mut log = Revlog::new(&env);
 		log.visible = true;
-		log.search = LogSearch::Results(LogSearchResult {
-			options: LogFilterSearchOptions::default(),
+		log.search = LogSearch::Results {
+			matches: Rc::default(),
 			duration: Duration::ZERO,
-		});
+			scope: LogScope::AllRefs,
+		};
 		for (c, modifiers, forward) in [
 			('n', KeyModifiers::NONE, true),
 			('n', KeyModifiers::CONTROL, true),

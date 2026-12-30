@@ -1,27 +1,25 @@
-use crate::components::{
-	visibility_blocking, CommandBlocking, CommandInfo, Component,
-	DrawableComponent, EventState, InputType, TextInputComponent,
-};
 use crate::{
 	app::Environment,
+	components::{
+		visibility_blocking, CommandBlocking, CommandInfo, Component,
+		DrawableComponent, EventState, InputType, TextInputComponent,
+	},
 	keys::{key_match, SharedKeyConfig},
 	queue::{InternalEvent, Queue},
 	strings::{self, POPUP_COMMIT_SHA_INVALID},
-	ui::{self, style::SharedTheme},
+	ui::style::SharedTheme,
 };
 use anyhow::Result;
 use asyncgit::sync::{
 	CommitId, LogFilterSearchOptions, RepoPathRef, SearchFields,
 	SearchOptions,
 };
-use crossterm::event::Event;
-use easy_cast::Cast;
+use asyncgit::LogScope;
+use crossterm::event::{Event, KeyCode, KeyModifiers};
 use ratatui::{
-	layout::{
-		Alignment, Constraint, Direction, Layout, Margin, Rect,
-	},
+	layout::{Constraint, Layout, Margin, Rect},
 	text::{Line, Span},
-	widgets::{Block, Borders, Clear, Paragraph},
+	widgets::{Block, BorderType, Borders, Clear, Paragraph},
 	Frame,
 };
 
@@ -37,177 +35,154 @@ enum Selection {
 	CommitHashSearch,
 }
 
-enum PopupMode {
-	Search,
-	JumpCommitSha,
-}
-
-pub struct LogSearchPopupPopup {
+pub struct LogSearchPopup {
 	repo: RepoPathRef,
 	queue: Queue,
-	visible: bool,
-	mode: PopupMode,
 	selection: Selection,
+	scope: LogScope,
 	key_config: SharedKeyConfig,
 	find_text: TextInputComponent,
-	options: (SearchFields, SearchOptions),
+	fields: SearchFields,
+	options: SearchOptions,
 	theme: SharedTheme,
+	sha: TextInputComponent,
 	jump_commit_id: Option<CommitId>,
 }
 
-impl LogSearchPopupPopup {
-	///
+impl LogSearchPopup {
 	pub fn new(env: &Environment) -> Self {
-		let mut find_text =
-			TextInputComponent::new(env, "", "search text", false)
-				.with_input_type(InputType::Singleline);
-		find_text.embed();
-		find_text.enabled(true);
-
+		let input = |placeholder| {
+			let mut input =
+				TextInputComponent::new(env, "", placeholder, false)
+					.with_input_type(InputType::Singleline);
+			input.embed();
+			input
+		};
 		Self {
 			repo: env.repo.clone(),
 			queue: env.queue.clone(),
-			visible: false,
-			mode: PopupMode::Search,
 			key_config: env.key_config.clone(),
-			options: (
-				// Enable search fields by default (FILENAMES off for performance)
-				SearchFields::MESSAGE_SUMMARY
-					| SearchFields::MESSAGE_BODY
-					| SearchFields::AUTHORS
-					| SearchFields::COMMIT_HASHES,
-				// Disable fuzzy search by default (use exact match)
-				SearchOptions::empty(),
-			),
+			fields: SearchFields::default(),
+			options: SearchOptions::empty(),
 			theme: env.theme.clone(),
-			find_text,
+			find_text: input("search text"),
+			sha: input("commit sha"),
 			selection: Selection::EnterText,
+			scope: LogScope::AllRefs,
 			jump_commit_id: None,
 		}
 	}
 
-	pub fn open(&mut self) -> Result<()> {
-		self.show()?;
+	pub fn open(
+		&mut self,
+		query: LogFilterSearchOptions,
+		scope: LogScope,
+	) -> Result<()> {
+		self.scope = scope;
 		self.selection = Selection::EnterText;
+		self.fields = query.fields;
+		self.options = query.options;
+		self.find_text.set_text(query.search_pattern);
 		self.find_text.show()?;
-		self.find_text.set_text(String::new());
-		self.find_text.enabled(true);
-
-		self.set_mode(&PopupMode::Search);
-
+		self.find_text.set_cursor(0, u16::MAX);
 		Ok(())
 	}
 
-	fn set_mode(&mut self, mode: &PopupMode) {
-		self.find_text.set_text(String::new());
+	pub const fn set_scope(&mut self, scope: LogScope) {
+		self.scope = scope;
+	}
 
-		match mode {
-			PopupMode::Search => {
-				self.mode = PopupMode::Search;
-				self.find_text.set_default_msg("search text".into());
-				self.find_text.enabled(matches!(
-					self.selection,
-					Selection::EnterText
-				));
-			}
-			PopupMode::JumpCommitSha => {
-				self.mode = PopupMode::JumpCommitSha;
-				self.jump_commit_id = None;
-				self.find_text.set_default_msg("commit sha".into());
-				self.find_text.enabled(false);
-				self.selection = Selection::EnterText;
-			}
+	fn has_scope_shortcut(&self) -> bool {
+		let keys = &self.key_config.keys;
+		let toggle = keys.log_toggle_graph;
+		// A printable Log shortcut must remain literal input here.
+		toggle != keys.log_clear_search
+			&& (matches!(toggle.code, KeyCode::F(_))
+				|| toggle.modifiers.intersects(
+					KeyModifiers::CONTROL | KeyModifiers::ALT,
+				))
+	}
+
+	fn scope_title(&self) -> String {
+		let scope = match self.scope {
+			LogScope::AllRefs => "All refs",
+			LogScope::Head => "HEAD",
+		};
+		if self.has_scope_shortcut() {
+			let config = &self.key_config;
+			format!(
+				" {scope} [{}] ",
+				config.get_hint(config.keys.log_toggle_graph)
+			)
+		} else {
+			format!(" {scope} ")
 		}
 	}
 
-	fn execute_confirm(&mut self) {
+	fn confirm(&mut self) {
+		let action = if self.sha.is_visible() {
+			let Some(id) = self.jump_commit_id else {
+				return;
+			};
+			InternalEvent::SelectCommitInRevlog(id)
+		} else {
+			if !self.is_valid() {
+				return;
+			}
+			InternalEvent::CommitSearch(LogFilterSearchOptions {
+				fields: self.fields,
+				options: self.options,
+				search_pattern: self.find_text.get_text().to_owned(),
+			})
+		};
+		self.queue.push(action);
 		self.hide();
-
-		if !self.is_valid() {
-			return;
-		}
-
-		match self.mode {
-			PopupMode::Search => {
-				self.queue.push(InternalEvent::CommitSearch(
-					LogFilterSearchOptions {
-						fields: self.options.0,
-						options: self.options.1,
-						search_pattern: self
-							.find_text
-							.get_text()
-							.to_string(),
-					},
-				));
-			}
-			PopupMode::JumpCommitSha => {
-				let commit_id = self.jump_commit_id
-                    .expect("Commit id must have value here because it's already validated");
-				self.queue.push(InternalEvent::SelectCommitInRevlog(
-					commit_id,
-				));
-			}
-		}
 	}
 
 	fn is_valid(&self) -> bool {
-		match self.mode {
-			PopupMode::Search => {
-				!self.find_text.get_text().trim().is_empty()
-			}
-			PopupMode::JumpCommitSha => self.jump_commit_id.is_some(),
-		}
-	}
-
-	fn validate_commit_sha(&mut self) {
-		let path = self.repo.borrow();
-		if let Ok(commit_id) = CommitId::from_revision(
-			&path,
-			self.find_text.get_text().trim(),
-		) {
-			self.jump_commit_id = Some(commit_id);
+		if self.sha.is_visible() {
+			self.jump_commit_id.is_some()
 		} else {
-			self.jump_commit_id = None;
+			!self.find_text.get_text().trim().is_empty()
 		}
 	}
 
 	fn get_text_options(&self) -> Vec<Line<'_>> {
-		let (fields, options) = self.options;
 		[
 			(
 				Selection::FuzzyOption,
 				"fuzzy search",
-				options.contains(SearchOptions::FUZZY_SEARCH),
+				self.options.contains(SearchOptions::FUZZY_SEARCH),
 			),
 			(
 				Selection::CaseOption,
 				"case sensitive",
-				options.contains(SearchOptions::CASE_SENSITIVE),
+				self.options.contains(SearchOptions::CASE_SENSITIVE),
 			),
 			(
 				Selection::SummarySearch,
 				"summary",
-				fields.contains(SearchFields::MESSAGE_SUMMARY),
+				self.fields.contains(SearchFields::MESSAGE_SUMMARY),
 			),
 			(
 				Selection::MessageBodySearch,
 				"message body",
-				fields.contains(SearchFields::MESSAGE_BODY),
+				self.fields.contains(SearchFields::MESSAGE_BODY),
 			),
 			(
 				Selection::FilenameSearch,
 				"committed files",
-				fields.contains(SearchFields::FILENAMES),
+				self.fields.contains(SearchFields::FILENAMES),
 			),
 			(
 				Selection::AuthorsSearch,
 				"authors",
-				fields.contains(SearchFields::AUTHORS),
+				self.fields.contains(SearchFields::AUTHORS),
 			),
 			(
 				Selection::CommitHashSearch,
 				"commit hash",
-				fields.contains(SearchFields::COMMIT_HASHES),
+				self.fields.contains(SearchFields::COMMIT_HASHES),
 			),
 		]
 		.into_iter()
@@ -226,59 +201,43 @@ impl LogSearchPopupPopup {
 	}
 
 	fn toggle_option(&mut self) {
-		match self.selection {
-			Selection::EnterText => (),
+		let (field, fallback) = match self.selection {
+			Selection::EnterText => return,
 			Selection::FuzzyOption => {
-				self.options.1.toggle(SearchOptions::FUZZY_SEARCH);
+				return self
+					.options
+					.toggle(SearchOptions::FUZZY_SEARCH);
 			}
 			Selection::CaseOption => {
-				self.options.1.toggle(SearchOptions::CASE_SENSITIVE);
+				return self
+					.options
+					.toggle(SearchOptions::CASE_SENSITIVE);
 			}
-			Selection::SummarySearch => {
-				self.options.0.toggle(SearchFields::MESSAGE_SUMMARY);
-
-				if self.options.0.is_empty() {
-					self.options
-						.0
-						.set(SearchFields::MESSAGE_BODY, true);
-				}
-			}
+			Selection::SummarySearch => (
+				SearchFields::MESSAGE_SUMMARY,
+				SearchFields::MESSAGE_BODY,
+			),
 			Selection::MessageBodySearch => {
-				self.options.0.toggle(SearchFields::MESSAGE_BODY);
-
-				if self.options.0.is_empty() {
-					self.options.0.set(SearchFields::FILENAMES, true);
-				}
+				(SearchFields::MESSAGE_BODY, SearchFields::FILENAMES)
 			}
 			Selection::FilenameSearch => {
-				self.options.0.toggle(SearchFields::FILENAMES);
-
-				if self.options.0.is_empty() {
-					self.options.0.set(SearchFields::AUTHORS, true);
-				}
+				(SearchFields::FILENAMES, SearchFields::AUTHORS)
 			}
 			Selection::AuthorsSearch => {
-				self.options.0.toggle(SearchFields::AUTHORS);
-
-				if self.options.0.is_empty() {
-					self.options
-						.0
-						.set(SearchFields::COMMIT_HASHES, true);
-				}
+				(SearchFields::AUTHORS, SearchFields::COMMIT_HASHES)
 			}
-			Selection::CommitHashSearch => {
-				self.options.0.toggle(SearchFields::COMMIT_HASHES);
-
-				if self.options.0.is_empty() {
-					self.options
-						.0
-						.set(SearchFields::MESSAGE_SUMMARY, true);
-				}
-			}
+			Selection::CommitHashSearch => (
+				SearchFields::COMMIT_HASHES,
+				SearchFields::MESSAGE_SUMMARY,
+			),
+		};
+		self.fields.toggle(field);
+		if self.fields.is_empty() {
+			self.fields = fallback;
 		}
 	}
 
-	const fn move_selection(&mut self, up: bool) {
+	fn move_selection(&mut self, up: bool) {
 		const ITEMS: [Selection; 8] = [
 			Selection::EnterText,
 			Selection::FuzzyOption,
@@ -292,221 +251,155 @@ impl LogSearchPopupPopup {
 		let step = if up { ITEMS.len() - 1 } else { 1 };
 		self.selection =
 			ITEMS[(self.selection as usize + step) % ITEMS.len()];
-		self.find_text
-			.enabled(matches!(self.selection, Selection::EnterText));
+		self.find_text.set_focused(!self.option_selected());
 	}
 
-	fn draw_search_mode(
-		&self,
-		f: &mut Frame,
-		area: Rect,
-	) -> Result<()> {
-		const SIZE: (u16, u16) = (60, 11);
-		let area = ui::centered_rect_absolute(SIZE.0, SIZE.1, area);
+	fn edit(&mut self, event: &Event) -> Result<()> {
+		let sha = self.sha.is_visible();
+		let input = if sha {
+			&mut self.sha
+		} else if self.option_selected() {
+			return Ok(());
+		} else {
+			&mut self.find_text
+		};
+		let previous = sha.then(|| input.get_text().to_owned());
+		match event {
+			Event::Key(key)
+				if key_match(
+					key,
+					self.key_config.keys.log_clear_search,
+				) =>
+			{
+				input.clear();
+			}
+			Event::Paste(text) => input
+				.insert_text(text.lines().next().unwrap_or_default()),
+			_ => {
+				input.event(event)?;
+			}
+		}
+		if let Some(previous) = previous {
+			let revision = input.get_text().trim();
+			if revision != previous.trim() {
+				self.jump_commit_id = if revision.is_empty() {
+					None
+				} else {
+					CommitId::from_revision(
+						&self.repo.borrow(),
+						revision,
+					)
+					.ok()
+				};
+			}
+		}
+		Ok(())
+	}
+}
 
-		f.render_widget(Clear, area);
-		f.render_widget(
-			Block::default()
-				.borders(Borders::all())
-				.style(self.theme.title(true))
-				.title(Span::styled(
-					strings::POPUP_TITLE_LOG_SEARCH,
-					self.theme.title(true),
-				)),
-			area,
+impl DrawableComponent for LogSearchPopup {
+	fn draw(&self, f: &mut Frame, area: Rect) -> Result<()> {
+		if !self.is_visible() {
+			return Ok(());
+		}
+		let sha = self.sha.is_visible();
+		let popup = area.centered(
+			Constraint::Length(60),
+			Constraint::Length(if sha { 3 } else { 11 }),
 		);
-
-		let chunks = Layout::default()
-			.direction(Direction::Vertical)
-			.constraints(
-				[Constraint::Length(1), Constraint::Percentage(100)]
-					.as_ref(),
-			)
-			.split(area.inner(Margin {
-				horizontal: 1,
-				vertical: 1,
-			}));
-
-		self.find_text.draw(f, chunks[0])?;
-
+		let mut block = Block::bordered()
+			.border_type(BorderType::Rounded)
+			.border_style(self.theme.block(true))
+			.title(Span::styled(
+				format!(" {} ", strings::POPUP_TITLE_LOG_SEARCH),
+				self.theme.title(true),
+			))
+			.title(
+				Line::styled(
+					self.scope_title(),
+					self.theme.title(true),
+				)
+				.right_aligned(),
+			);
+		if sha
+			&& !self.is_valid()
+			&& !self.sha.get_text().trim().is_empty()
+		{
+			block = block
+				.border_style(self.theme.text_danger())
+				.title_bottom(
+					Line::styled(
+						POPUP_COMMIT_SHA_INVALID,
+						self.theme.text_danger(),
+					)
+					.right_aligned(),
+				);
+		}
+		let inner = block.inner(popup);
 		f.render_widget(
-			Paragraph::new(self.get_text_options())
-				.block(
+			Clear,
+			popup.outer(Margin::new(2, 0)).intersection(area),
+		);
+		f.render_widget(block, popup);
+		if sha {
+			self.sha.draw(f, inner)?;
+		} else {
+			let [input, options] = Layout::vertical([
+				Constraint::Length(1),
+				Constraint::Min(0),
+			])
+			.areas(inner);
+			self.find_text.draw(f, input)?;
+			f.render_widget(
+				Paragraph::new(self.get_text_options()).block(
 					Block::default()
 						.borders(Borders::TOP)
 						.border_style(self.theme.block(true)),
-				)
-				.alignment(Alignment::Left),
-			chunks[1],
-		);
-
-		Ok(())
-	}
-
-	fn draw_commit_sha_mode(
-		&self,
-		f: &mut Frame,
-		area: Rect,
-	) -> Result<()> {
-		const SIZE: (u16, u16) = (60, 3);
-		let area = ui::centered_rect_absolute(SIZE.0, SIZE.1, area);
-
-		let mut block_style = self.theme.title(true);
-
-		let show_invalid = !self.is_valid()
-			&& !self.find_text.get_text().trim().is_empty();
-
-		if show_invalid {
-			block_style = block_style.patch(self.theme.text_danger());
+				),
+				options,
+			);
 		}
-
-		f.render_widget(Clear, area);
-		f.render_widget(
-			Block::default()
-				.borders(Borders::all())
-				.style(block_style)
-				.title(Span::styled(
-					strings::POPUP_TITLE_LOG_SEARCH,
-					self.theme.title(true),
-				)),
-			area,
-		);
-
-		let chunks = Layout::default()
-			.direction(Direction::Vertical)
-			.constraints([Constraint::Length(1)].as_ref())
-			.split(area.inner(Margin {
-				horizontal: 1,
-				vertical: 1,
-			}));
-
-		self.find_text.draw(f, chunks[0])?;
-
-		if show_invalid {
-			self.draw_invalid_sha(f);
-		}
-
-		Ok(())
-	}
-
-	fn draw_invalid_sha(&self, f: &mut Frame) {
-		let msg_length: u16 = POPUP_COMMIT_SHA_INVALID.len().cast();
-		let w = Paragraph::new(POPUP_COMMIT_SHA_INVALID)
-			.style(self.theme.text_danger());
-
-		let rect = {
-			let mut rect = self.find_text.get_area();
-			rect.y += rect.height;
-			rect.height = 1;
-			let offset = rect.width.saturating_sub(msg_length);
-			rect.width = rect.width.saturating_sub(offset);
-			rect.x += offset;
-
-			rect
-		};
-
-		f.render_widget(w, rect);
-	}
-
-	#[inline]
-	fn event_search_mode(
-		&mut self,
-		event: &crossterm::event::Event,
-	) -> Result<EventState> {
-		if let Event::Key(key) = &event {
-			if key_match(key, self.key_config.keys.exit_popup) {
-				self.hide();
-			} else if key_match(key, self.key_config.keys.enter)
-				&& self.is_valid()
-			{
-				self.execute_confirm();
-			} else if key_match(key, self.key_config.keys.popup_up) {
-				self.move_selection(true);
-			} else if key_match(
-				key,
-				self.key_config.keys.find_commit_sha,
-			) {
-				self.set_mode(&PopupMode::JumpCommitSha);
-			} else if key_match(key, self.key_config.keys.popup_down)
-			{
-				self.move_selection(false);
-			} else if key_match(
-				key,
-				self.key_config.keys.log_mark_commit,
-			) && self.option_selected()
-			{
-				self.toggle_option();
-			} else if !self.option_selected() {
-				self.find_text.event(event)?;
-			}
-		}
-
-		Ok(EventState::Consumed)
-	}
-
-	#[inline]
-	fn event_commit_sha_mode(
-		&mut self,
-		event: &crossterm::event::Event,
-	) -> Result<EventState> {
-		if let Event::Key(key) = &event {
-			if key_match(key, self.key_config.keys.exit_popup) {
-				self.set_mode(&PopupMode::Search);
-			} else if key_match(key, self.key_config.keys.enter)
-				&& self.is_valid()
-			{
-				self.execute_confirm();
-			} else if self.find_text.event(event)?.is_consumed() {
-				self.validate_commit_sha();
-				self.find_text.enabled(
-					!self.find_text.get_text().trim().is_empty(),
-				);
-			}
-		}
-
-		Ok(EventState::Consumed)
-	}
-}
-
-impl DrawableComponent for LogSearchPopupPopup {
-	fn draw(&self, f: &mut Frame, area: Rect) -> Result<()> {
-		if self.is_visible() {
-			match self.mode {
-				PopupMode::Search => {
-					self.draw_search_mode(f, area)?;
-				}
-				PopupMode::JumpCommitSha => {
-					self.draw_commit_sha_mode(f, area)?;
-				}
-			}
-		}
-
 		Ok(())
 	}
 }
 
-impl Component for LogSearchPopupPopup {
+impl Component for LogSearchPopup {
 	fn commands(
 		&self,
 		out: &mut Vec<CommandInfo>,
 		force_all: bool,
 	) -> CommandBlocking {
 		if self.is_visible() || force_all {
+			let config = &self.key_config;
+			let sha = self.sha.is_visible();
+			let input = if sha { &self.sha } else { &self.find_text };
 			out.push(
 				CommandInfo::new(
-					strings::commands::close_popup(&self.key_config),
+					strings::commands::close_popup(config),
 					true,
 					true,
 				)
 				.order(1),
 			);
-
-			if matches!(self.mode, PopupMode::Search) {
+			out.push(CommandInfo::new(
+				strings::commands::confirm_action(config),
+				self.is_valid(),
+				self.is_visible(),
+			));
+			if sha || !self.option_selected() || force_all {
 				out.push(
 					CommandInfo::new(
-						strings::commands::scroll_popup(
-							&self.key_config,
-						),
+						strings::commands::log_clear_search(config),
+						!input.get_text().is_empty(),
+						true,
+					)
+					.order(1),
+				);
+			}
+			if !sha {
+				out.push(
+					CommandInfo::new(
+						strings::commands::scroll_popup(config),
 						true,
 						true,
 					)
@@ -514,9 +407,7 @@ impl Component for LogSearchPopupPopup {
 				);
 				out.push(
 					CommandInfo::new(
-						strings::commands::toggle_option(
-							&self.key_config,
-						),
+						strings::commands::toggle_option(config),
 						self.option_selected(),
 						true,
 					)
@@ -524,53 +415,139 @@ impl Component for LogSearchPopupPopup {
 				);
 				out.push(
 					CommandInfo::new(
-						strings::commands::find_commit_sha(
-							&self.key_config,
-						),
+						strings::commands::find_commit_sha(config),
 						true,
 						true,
 					)
 					.order(1),
 				);
 			}
-
-			out.push(CommandInfo::new(
-				strings::commands::confirm_action(&self.key_config),
-				self.is_valid(),
-				self.visible,
-			));
 		}
-
 		visibility_blocking(self)
 	}
 
-	fn event(
-		&mut self,
-		event: &crossterm::event::Event,
-	) -> Result<EventState> {
+	fn event(&mut self, event: &Event) -> Result<EventState> {
 		if !self.is_visible() {
 			return Ok(EventState::NotConsumed);
 		}
-
-		match self.mode {
-			PopupMode::Search => self.event_search_mode(event),
-			PopupMode::JumpCommitSha => {
-				self.event_commit_sha_mode(event)
+		if let Event::Key(key) = event {
+			let keys = &self.key_config.keys;
+			let sha = self.sha.is_visible();
+			if key.code == KeyCode::Esc
+				|| key_match(key, keys.exit_popup)
+			{
+				if sha {
+					self.sha.hide();
+				} else {
+					self.hide();
+				}
+			} else if key_match(key, keys.enter) {
+				self.confirm();
+			} else if !sha && key_match(key, keys.popup_up) {
+				self.move_selection(true);
+			} else if !sha && key_match(key, keys.popup_down) {
+				self.move_selection(false);
+			} else if !sha && key_match(key, keys.find_commit_sha) {
+				self.jump_commit_id = None;
+				self.sha.clear();
+				self.sha.show()?;
+			} else if !sha
+				&& self.option_selected()
+				&& key_match(key, keys.log_mark_commit)
+			{
+				self.toggle_option();
+			} else if key_match(key, keys.log_toggle_graph)
+				&& self.has_scope_shortcut()
+			{
+				self.queue.push(InternalEvent::ToggleLogScope);
+			} else {
+				self.edit(event)?;
 			}
+		} else if matches!(event, Event::Paste(_)) {
+			self.edit(event)?;
 		}
+		Ok(EventState::Consumed)
 	}
 
 	fn is_visible(&self) -> bool {
-		self.visible
+		self.find_text.is_visible()
 	}
 
 	fn hide(&mut self) {
-		self.visible = false;
+		self.sha.hide();
+		self.find_text.hide();
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use ratatui::{backend::TestBackend, Terminal};
+
+	#[test]
+	fn search_mutes_the_placeholder_not_the_log_or_input(
+	) -> Result<()> {
+		let env = Environment::test_env();
+		let mut popup = LogSearchPopup::new(&env);
+		popup.open(
+			LogFilterSearchOptions::default(),
+			LogScope::AllRefs,
+		)?;
+		let mut terminal = Terminal::new(TestBackend::new(62, 15))?;
+		let mut draw = |popup: &LogSearchPopup| -> Result<_> {
+			terminal.draw(|frame| {
+				let hash = Span::styled(
+					"abc1234",
+					env.theme.commit_hash(false),
+				);
+				frame.render_widget(hash, frame.area());
+				let before = frame.buffer_mut()[(0, 0)].clone();
+				popup.draw(frame, frame.area()).unwrap();
+				assert_eq!(frame.buffer_mut()[(0, 0)], before);
+			})?;
+			let input = popup.find_text.get_area();
+			Ok(terminal.backend().buffer()[(input.x + 1, input.y)].fg)
+		};
+		let placeholder = draw(&popup)?;
+		assert_eq!(
+			Some(placeholder),
+			env.theme.text(false, false).fg
+		);
+		popup
+			.event(&Event::Paste("search text\r\nignored".into()))?;
+		assert_eq!(popup.find_text.get_text(), "search text");
+		assert_ne!(draw(&popup)?, placeholder);
+		Ok(())
 	}
 
-	fn show(&mut self) -> Result<()> {
-		self.visible = true;
-
+	#[test]
+	fn search_hash_jump_validates_only_the_hash_field() -> Result<()>
+	{
+		let (dir, repo) = git2_testing::repo_init();
+		let env = Environment::test_env();
+		env.repo.replace(dir.path().to_owned().into());
+		let keys = &env.key_config.keys;
+		let mut popup = LogSearchPopup::new(&env);
+		popup.open(
+			LogFilterSearchOptions::default(),
+			LogScope::AllRefs,
+		)?;
+		popup.event(&Event::Paste("draft".into()))?;
+		popup.event(&Event::Key((&keys.find_commit_sha).into()))?;
+		popup.event(&Event::Paste("HEAD".into()))?;
+		assert!(popup.is_valid());
+		popup.event(&Event::Key((&keys.log_clear_search).into()))?;
+		popup.event(&Event::Key(KeyCode::Enter.into()))?;
+		assert!(popup.sha.is_visible());
+		assert!(env.queue.pop().is_none());
+		assert_eq!(popup.find_text.get_text(), "draft");
+		popup.event(&Event::Paste("HEAD".into()))?;
+		popup.event(&Event::Key(KeyCode::Enter.into()))?;
+		let head = repo.head()?.peel_to_commit()?.id();
+		assert!(
+			matches!(env.queue.pop(), Some(InternalEvent::SelectCommitInRevlog(id)) if id == head.into())
+		);
+		assert!(!popup.is_visible());
 		Ok(())
 	}
 }

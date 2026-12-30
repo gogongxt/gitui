@@ -1910,6 +1910,16 @@ pub mod commands {
 			CMD_GROUP_LOG,
 		)
 	}
+	pub fn log_clear_search(config: &SharedKeyConfig) -> CommandText {
+		CommandText::new(
+			format!(
+				"Clear [{}]",
+				config.get_hint(config.keys.log_clear_search)
+			),
+			"clear the current search input",
+			CMD_GROUP_LOG,
+		)
+	}
 	pub fn log_close_search(
 		key_config: &SharedKeyConfig,
 	) -> CommandText {

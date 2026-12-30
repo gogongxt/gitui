@@ -45,7 +45,7 @@ pub use fuzzy_find::FuzzyFindPopup;
 pub use goto_line::GotoLinePopup;
 pub use help::HelpPopup;
 pub use inspect_commit::{InspectCommitOpen, InspectCommitPopup};
-pub use log_search::LogSearchPopupPopup;
+pub use log_search::LogSearchPopup;
 pub use msg::MsgPopup;
 pub use options::{AppOption, OptionsPopup};
 pub use pull::PullPopup;

@@ -185,6 +185,7 @@ define_keys! {
 	log_reset_commit: KeyCode::Char('R'), SHIFT;
 	log_reword_commit: KeyCode::Char('r');
 	log_find: KeyCode::Char('f');
+	log_clear_search: KeyCode::Char('u'), CONTROL;
 	find_commit_sha: KeyCode::Char('j'), CONTROL;
 	commit_amend: KeyCode::Char('a'), CONTROL;
 	toggle_signoff: KeyCode::Char('s'), CONTROL;
@@ -323,6 +324,8 @@ impl KeysList {
 			patch.page_up = None;
 			patch.page_down = None;
 		}
+		// Editor-only shortcuts must not reserve motions or sequence prefixes.
+		let clear_search = patch.log_clear_search.take();
 		patch.configure_aliases(self);
 		let unbound =
 			GituiKeyEvent::new(KeyCode::Null, KeyModifiers::NONE);
@@ -369,6 +372,9 @@ impl KeysList {
 				continue;
 			}
 			self.sequences.push((keys, action));
+		}
+		if let Some(clear) = clear_search {
+			self.log_clear_search = clear;
 		}
 	}
 
@@ -466,6 +472,24 @@ mod tests {
 		let mut file = NamedTempFile::new()?;
 		file.write_all(ron.as_bytes())?;
 		Ok(KeysList::init(file.path().to_path_buf()))
+	}
+
+	#[test]
+	fn search_clear_only_binds_in_the_editor() -> anyhow::Result<()> {
+		let keys = keymap(
+			r#"(log_clear_search: Some((code: Char('d'), modifiers: "CONTROL")),)"#,
+		)?;
+		assert_eq!(
+			keys.log_clear_search,
+			KeysList::default().half_page_down
+		);
+		assert_eq!(keys.log_clear_search, keys.half_page_down);
+		assert_eq!(keys.ref_preview_down.0, PREVIEW_DOWN);
+		let keys = keymap(
+			r#"(log_clear_search: Some((code: Char('g'), modifiers: "")),)"#,
+		)?;
+		assert_eq!(keys.sequences, Navigation::defaults());
+		Ok(())
 	}
 
 	#[test]
