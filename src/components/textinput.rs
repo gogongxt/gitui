@@ -666,18 +666,10 @@ impl DrawableComponent for TextInputComponent {
 				)
 			};
 
-			// For popups (non-embed), clear a 1-cell margin around the
-			// area so a wide (CJK/emoji) grapheme just outside the
-			// popup cannot visually overflow into the popup's border.
 			let clear_area = if self.embed {
 				area
 			} else {
-				Rect::new(
-					area.x.saturating_sub(1),
-					area.y.saturating_sub(1),
-					area.width.saturating_add(2),
-					area.height.saturating_add(2),
-				)
+				ui::popup_clear_area(area, f.area())
 			};
 			f.render_widget(Clear, clear_area);
 

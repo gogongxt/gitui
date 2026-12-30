@@ -104,16 +104,7 @@ impl DrawableComponent for MsgPopup {
 			),
 		);
 
-		// Clear a 1-cell margin around the popup so that a wide
-		// (CJK/emoji) grapheme sitting just outside the popup area
-		// cannot visually overflow into the popup's border cells.
-		let clear_area = Rect::new(
-			area.x.saturating_sub(1),
-			area.y.saturating_sub(1),
-			area.width.saturating_add(2),
-			area.height.saturating_add(2),
-		);
-		f.render_widget(Clear, clear_area);
+		f.render_widget(Clear, ui::popup_clear_area(area, f.area()));
 
 		let block = Block::default()
 			.title(Span::styled(

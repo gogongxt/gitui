@@ -36,16 +36,10 @@ impl DrawableComponent for ConfirmPopup {
 			);
 
 			let area = ui::centered_rect(50, 20, f.area());
-			// Clear a 1-cell margin around the popup so that a wide
-			// (CJK/emoji) grapheme sitting just outside the popup area
-			// cannot visually overflow into the popup's border cells.
-			let clear_area = Rect::new(
-				area.x.saturating_sub(1),
-				area.y.saturating_sub(1),
-				area.width.saturating_add(2),
-				area.height.saturating_add(2),
+			f.render_widget(
+				Clear,
+				ui::popup_clear_area(area, f.area()),
 			);
-			f.render_widget(Clear, clear_area);
 			render_popup(
 				f.buffer_mut(),
 				area,
@@ -300,14 +294,7 @@ mod tests {
 		// Popup area: x=10..20, y=2..5 (width 10, height 3)
 		let area = Rect::new(10, 2, 10, 3);
 
-		// Clear a 1-cell margin around the popup (mirrors draw()).
-		let clear_area = Rect::new(
-			area.x.saturating_sub(1),
-			area.y.saturating_sub(1),
-			area.width.saturating_add(2),
-			area.height.saturating_add(2),
-		);
-		Clear.render(clear_area, &mut buf);
+		Clear.render(ui::popup_clear_area(area, buf.area), &mut buf);
 
 		// Render the popup block + text.
 		let txt =

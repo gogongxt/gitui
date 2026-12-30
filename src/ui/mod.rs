@@ -110,6 +110,13 @@ pub fn rect_inside(min: Size, max: Size, r: Rect) -> Rect {
 	)
 }
 
+/// Wide characters next to a popup can spill onto its border, but
+/// `Clear` requires every cell of the extra margin to be in bounds.
+pub fn popup_clear_area(area: Rect, bounds: Rect) -> Rect {
+	area.outer(ratatui::layout::Margin::new(1, 1))
+		.intersection(bounds)
+}
+
 pub fn centered_rect_absolute(
 	width: u16,
 	height: u16,
