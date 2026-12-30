@@ -207,6 +207,11 @@ pub fn hooks_pre_push(
 				&advertised,
 			)?]
 		}
+		PrePushTarget::DeleteTag(name) => {
+			let reference = format!("refs/tags/{name}");
+			let old = advertised.get(&reference).copied();
+			vec![PrePushRef::new("(delete)", None, reference, old)]
+		}
 		PrePushTarget::Tags => {
 			pre_push_tag_updates(repo_path, remote, &advertised)?
 		}
@@ -286,6 +291,8 @@ pub enum PrePushTarget<'a> {
 		/// Whether this is a delete push.
 		delete: bool,
 	},
+	/// Delete a single tag.
+	DeleteTag(&'a str),
 	/// Push tags.
 	Tags,
 }

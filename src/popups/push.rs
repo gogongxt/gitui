@@ -5,20 +5,17 @@ use crate::{
 		CredComponent, DrawableComponent, EventState,
 	},
 	keys::{key_match, SharedKeyConfig},
-	queue::{InternalEvent, Queue},
+	queue::{InternalEvent, NeedsUpdate, Queue},
 	strings,
 	ui::{self, style::SharedTheme},
 };
 use anyhow::Result;
 use asyncgit::{
 	sync::{
-		cred::{
-			extract_username_password_for_push,
-			need_username_password_for_push, BasicAuthCredential,
-		},
+		cred::{push_credentials, BasicAuthCredential},
 		get_branch_remote, hooks_pre_push,
 		remotes::get_default_remote_for_push,
-		HookResult, RepoPathRef,
+		HookResult, PrePushTarget, RepoPathRef,
 	},
 	AsyncGitNotification, AsyncPush, PushRequest, PushType,
 	RemoteProgress, RemoteProgressState,
@@ -32,33 +29,13 @@ use ratatui::{
 };
 
 ///
-#[derive(PartialEq, Eq)]
-enum PushComponentModifier {
-	None,
-	Force,
-	Delete,
-	ForceDelete,
-}
-
-impl PushComponentModifier {
-	pub(crate) fn force(&self) -> bool {
-		self == &Self::Force || self == &Self::ForceDelete
-	}
-	pub(crate) fn delete(&self) -> bool {
-		self == &Self::Delete || self == &Self::ForceDelete
-	}
-}
-
-///
 pub struct PushPopup {
 	repo: RepoPathRef,
-	modifier: PushComponentModifier,
+	request: PushRequest,
 	visible: bool,
 	git_push: AsyncPush,
 	progress: Option<RemoteProgress>,
 	pending: bool,
-	branch: String,
-	push_type: PushType,
 	queue: Queue,
 	theme: SharedTheme,
 	key_config: SharedKeyConfig,
@@ -71,11 +48,9 @@ impl PushPopup {
 		Self {
 			repo: env.repo.clone(),
 			queue: env.queue.clone(),
-			modifier: PushComponentModifier::None,
+			request: PushRequest::default(),
 			pending: false,
 			visible: false,
-			branch: String::new(),
-			push_type: PushType::Branch,
 			git_push: AsyncPush::new(
 				env.repo.borrow().clone(),
 				&env.sender_git,
@@ -91,90 +66,82 @@ impl PushPopup {
 	pub fn push(
 		&mut self,
 		branch: String,
-		push_type: PushType,
 		force: bool,
-		delete: bool,
 	) -> Result<()> {
-		self.branch = branch;
-		self.push_type = push_type;
-		self.modifier = match (force, delete) {
-			(true, true) => PushComponentModifier::ForceDelete,
-			(false, true) => PushComponentModifier::Delete,
-			(true, false) => PushComponentModifier::Force,
-			(false, false) => PushComponentModifier::None,
-		};
+		let remote =
+			match get_branch_remote(&self.repo.borrow(), &branch) {
+				Ok(Some(remote)) => remote,
+				_ => {
+					get_default_remote_for_push(&self.repo.borrow())?
+				}
+			};
+		self.start(PushRequest {
+			remote,
+			branch,
+			force,
+			..PushRequest::default()
+		})
+	}
 
-		self.show()?;
+	pub fn delete(
+		&mut self,
+		remote: String,
+		branch: String,
+		push_type: PushType,
+	) -> Result<()> {
+		self.start(PushRequest {
+			remote,
+			branch,
+			push_type,
+			delete: true,
+			..PushRequest::default()
+		})
+	}
 
-		if need_username_password_for_push(&self.repo.borrow())? {
-			let cred = extract_username_password_for_push(
-				&self.repo.borrow(),
-			)
-			.unwrap_or_else(|_| BasicAuthCredential::new(None, None));
-			if cred.is_complete() {
-				self.push_to_remote(Some(cred), force)
-			} else {
-				self.input_cred.set_cred(cred);
-				self.input_cred.show()
-			}
+	fn start(&mut self, request: PushRequest) -> Result<()> {
+		let cred =
+			push_credentials(&self.repo.borrow(), &request.remote)?;
+		self.request = request;
+		if let Some(incomplete) =
+			cred.as_ref().filter(|c| !c.is_complete())
+		{
+			self.input_cred.set_cred(incomplete.clone());
+			self.input_cred.show()?;
+			self.show()
 		} else {
-			self.push_to_remote(None, force)
+			self.push_to_remote(cred)
 		}
 	}
 
 	fn push_to_remote(
 		&mut self,
 		cred: Option<BasicAuthCredential>,
-		force: bool,
 	) -> Result<()> {
-		let remote = if let Ok(Some(remote)) =
-			get_branch_remote(&self.repo.borrow(), &self.branch)
-		{
-			log::info!("push: branch '{}' has upstream for remote '{}' - using that",self.branch,remote);
-			remote
-		} else {
-			log::info!("push: branch '{}' has no upstream - looking up default remote",self.branch);
-			let remote =
-				get_default_remote_for_push(&self.repo.borrow())?;
-			log::info!(
-				"push: branch '{}' to remote '{}'",
-				self.branch,
-				remote
-			);
-			remote
-		};
-
-		// run pre push hook - can reject push
-		let repo = self.repo.borrow();
-		if let HookResult::NotOk(e) = hooks_pre_push(
-			&repo,
-			&remote,
-			&asyncgit::sync::PrePushTarget::Branch {
-				branch: &self.branch,
-				delete: self.modifier.delete(),
+		let request = &self.request;
+		let target = match request.push_type {
+			PushType::Tag => {
+				PrePushTarget::DeleteTag(&request.branch)
+			}
+			PushType::Branch => PrePushTarget::Branch {
+				branch: &request.branch,
+				delete: request.delete,
 			},
+		};
+		if let HookResult::NotOk(e) = hooks_pre_push(
+			&self.repo.borrow(),
+			&request.remote,
+			&target,
 			cred.clone(),
 		)? {
-			log::error!("pre-push hook failed: {e}");
-			self.queue.push(InternalEvent::ShowErrorMsg(format!(
-				"pre-push hook failed:\n{e}"
-			)));
-			self.pending = false;
-			self.visible = false;
-			return Ok(());
+			anyhow::bail!("pre-push hook failed:\n{e}");
 		}
-
+		self.git_push.request(PushRequest {
+			basic_credential: cred,
+			..request.clone()
+		})?;
 		self.pending = true;
 		self.progress = None;
-		self.git_push.request(PushRequest {
-			remote,
-			branch: self.branch.clone(),
-			push_type: self.push_type,
-			force,
-			delete: self.modifier.delete(),
-			basic_credential: cred,
-		})?;
-		Ok(())
+		self.show()
 	}
 
 	///
@@ -198,6 +165,10 @@ impl PushPopup {
 			if let Some(err) = self.git_push.last_result()? {
 				self.queue.push(InternalEvent::ShowErrorMsg(
 					format!("push failed:\n{err}"),
+				));
+			} else if self.request.push_type == PushType::Branch {
+				self.queue.push(InternalEvent::Update(
+					NeedsUpdate::BRANCHES,
 				));
 			}
 			self.hide();
@@ -263,7 +234,7 @@ impl DrawableComponent for PushPopup {
 					.block(
 						Block::default()
 							.title(Span::styled(
-								if self.modifier.force() {
+								if self.request.force {
 									strings::FORCE_PUSH_POPUP_MSG
 								} else {
 									strings::PUSH_POPUP_MSG
@@ -315,14 +286,18 @@ impl Component for PushPopup {
 				if self.input_cred.is_visible() {
 					self.input_cred.event(ev)?;
 
-					if self.input_cred.get_cred().is_complete()
-						|| !self.input_cred.is_visible()
+					if !self.input_cred.is_visible() {
+						self.hide();
+					} else if self.input_cred.get_cred().is_complete()
 					{
-						self.push_to_remote(
-							Some(self.input_cred.get_cred().clone()),
-							self.modifier.force(),
-						)?;
+						let cred = self.input_cred.get_cred().clone();
 						self.input_cred.hide();
+						self.hide();
+						crate::try_or_popup!(
+							self,
+							"Push failed:",
+							self.push_to_remote(Some(cred))
+						);
 					}
 				} else if key_match(
 					e,

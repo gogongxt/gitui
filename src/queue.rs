@@ -6,12 +6,9 @@ use crate::{
 	},
 	tabs::StashingOptions,
 };
-use asyncgit::{
-	sync::{
-		diff::DiffLinePosition, BranchInfo, CommitId,
-		LogFilterSearchOptions,
-	},
-	PushType,
+use asyncgit::sync::{
+	diff::DiffLinePosition, BranchInfo, CommitId,
+	LogFilterSearchOptions,
 };
 use bitflags::bitflags;
 use std::{
@@ -49,7 +46,7 @@ pub enum Action {
 	StashPop(CommitId),
 	StashApply(CommitId),
 	DeleteLocalBranch(String),
-	DeleteRemoteBranch(String),
+	DeleteRemoteBranch { remote: String, name: String },
 	DeleteTag(String),
 	DeleteRemoteTag(String, String),
 	DeleteRemote(String),
@@ -129,8 +126,6 @@ pub enum InternalEvent {
 	SelectBranch,
 	///
 	OpenExternalEditor(Option<String>, Option<u32>),
-	///
-	Push(String, PushType, bool, bool),
 	///
 	Pull(String),
 	///

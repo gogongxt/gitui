@@ -181,7 +181,11 @@ impl Component for BranchListPopup {
 				&& !selection_is_cur_branch
 				&& self.valid_selection()
 			{
-				self.delete_branch();
+				try_or_popup!(
+					self,
+					"Delete failed:",
+					self.delete_branch()
+				);
 			} else if key_match(e, self.key_config.keys.merge_branch)
 				&& !selection_is_cur_branch
 				&& self.valid_selection()
@@ -738,7 +742,7 @@ impl BranchListPopup {
 		));
 	}
 
-	fn delete_branch(&self) {
+	fn delete_branch(&self) -> Result<()> {
 		let reference =
 			self.branches[self.selection as usize].reference.clone();
 
@@ -746,9 +750,15 @@ impl BranchListPopup {
 			if self.local {
 				Action::DeleteLocalBranch(reference)
 			} else {
-				Action::DeleteRemoteBranch(reference)
+				let (remote, name) =
+					sync::branch::remote_branch_target(
+						&self.repo.borrow(),
+						&reference,
+					)?;
+				Action::DeleteRemoteBranch { remote, name }
 			},
 		));
+		Ok(())
 	}
 
 	fn add_commands_internal(&self, out: &mut Vec<CommandInfo>) {

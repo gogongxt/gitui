@@ -180,13 +180,12 @@ impl ConfirmPopup {
 						branch_ref,
 					),
 				),
-				Action::DeleteRemoteBranch(branch_ref) => (
+				Action::DeleteRemoteBranch { remote, name } => (
 					strings::confirm_title_delete_remote_branch(
 						&self.key_config,
 					),
 					strings::confirm_msg_delete_remote_branch(
-						&self.key_config,
-						branch_ref,
+						remote, name,
 					),
 				),
 				Action::DeleteRemote(remote_name) => (
@@ -207,9 +206,11 @@ impl ConfirmPopup {
 						tag_name,
 					),
 				),
-				Action::DeleteRemoteTag(_tag_name, remote) => (
+				Action::DeleteRemoteTag(tag_name, remote) => (
 					strings::confirm_title_delete_tag_remote(),
-					strings::confirm_msg_delete_tag_remote(remote),
+					strings::confirm_msg_delete_tag_remote(
+						remote, tag_name,
+					),
 				),
 				Action::ForcePush(branch_name, force) => {
 					if *force {

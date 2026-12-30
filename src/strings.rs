@@ -371,10 +371,10 @@ pub fn confirm_msg_delete_remote(
 	format!("Confirm deleting remote \"{remote_name}\"")
 }
 pub fn confirm_msg_delete_remote_branch(
-	_key_config: &SharedKeyConfig,
-	branch_ref: &str,
+	remote: &str,
+	name: &str,
 ) -> String {
-	format!("Confirm deleting remote branch: '{branch_ref}' ?")
+	format!("Delete branch '{name}' on remote '{remote}'?")
 }
 pub fn confirm_title_delete_tag(
 	_key_config: &SharedKeyConfig,
@@ -390,8 +390,11 @@ pub fn confirm_msg_delete_tag(
 pub fn confirm_title_delete_tag_remote() -> String {
 	"Delete Tag (remote)".to_string()
 }
-pub fn confirm_msg_delete_tag_remote(remote_name: &str) -> String {
-	format!("Confirm deleting tag on remote '{remote_name}'?")
+pub fn confirm_msg_delete_tag_remote(
+	remote: &str,
+	name: &str,
+) -> String {
+	format!("Delete tag '{name}' on remote '{remote}'?")
 }
 pub fn confirm_title_force_push(
 	_key_config: &SharedKeyConfig,

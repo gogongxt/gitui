@@ -272,6 +272,32 @@ pub(crate) fn branch_set_upstream_after_push(
 	Ok(())
 }
 
+/// Resolve a remote-tracking ref through the fetch mapping. The local
+/// tracking name need not be the branch name on the remote.
+pub fn remote_branch_target(
+	repo_path: &RepoPath,
+	reference: &str,
+) -> Result<(String, String)> {
+	let repo = repo(repo_path)?;
+	let name = bytes2string(&repo.branch_remote_name(reference)?)?;
+	let remote = repo.find_remote(&name)?;
+	let mut mappings = remote.refspecs().filter(|spec| {
+		spec.direction() == git2::Direction::Fetch
+			&& spec.dst_matches(reference)
+	});
+	if let Some(spec) = mappings.next() {
+		let source = bytes2string(&spec.rtransform(reference)?)?;
+		if let Some(branch) = source.strip_prefix("refs/heads/") {
+			if !branch.is_empty() && mappings.next().is_none() {
+				return Ok((name, branch.to_owned()));
+			}
+		}
+	}
+	Err(Error::Generic(format!(
+		"Cannot identify a unique remote branch for {reference}"
+	)))
+}
+
 /// returns remote of the upstream tracking branch for `branch`
 pub fn get_branch_remote(
 	repo_path: &RepoPath,
@@ -977,6 +1003,32 @@ mod test_remote_branches {
 		let remote = get_branches_info(&path, false)?;
 		assert_eq!(remote.len(), 1);
 		assert_eq!(remote[0].name, "origin/feature/test");
+		Ok(())
+	}
+
+	#[test]
+	fn remote_target_preserves_namespaces_and_fetch_mapping(
+	) -> Result<()> {
+		let (dir, repo) = crate::sync::tests::repo_init()?;
+		let path = RepoPath::from(dir.path().to_owned());
+		repo.remote("origin", "local-origin")?;
+		repo.remote_with_fetch(
+			"other",
+			"local-other",
+			"+refs/heads/team/*:refs/remotes/other/*",
+		)?;
+		assert_eq!(
+			remote_branch_target(
+				&path,
+				"refs/remotes/other/feature/topic"
+			)?,
+			("other".into(), "team/feature/topic".into())
+		);
+		assert!(remote_branch_target(
+			&path,
+			"refs/remotes/unknown/topic"
+		)
+		.is_err());
 		Ok(())
 	}
 

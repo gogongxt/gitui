@@ -900,11 +900,6 @@ impl App {
 				self.file_to_open = path.map(|p| (p, line));
 				flags.insert(NeedsUpdate::COMMANDS);
 			}
-			InternalEvent::Push(branch, push_type, force, delete) => {
-				self.push_popup
-					.push(branch, push_type, force, delete)?;
-				flags.insert(NeedsUpdate::ALL);
-			}
 			InternalEvent::Pull(branch) => {
 				if let Err(error) = self.pull_popup.fetch(branch) {
 					self.queue.push(InternalEvent::ShowErrorMsg(
@@ -1067,8 +1062,12 @@ impl App {
 
 				self.select_branch_popup.update_branches()?;
 			}
-			Action::DeleteRemoteBranch(branch_ref) => {
-				self.delete_remote_branch(&branch_ref)?;
+			Action::DeleteRemoteBranch { remote, name } => {
+				self.delete_remote_ref(
+					remote,
+					name,
+					PushType::Branch,
+				);
 			}
 			Action::DeleteRemote(remote_name) => {
 				self.delete_remote(&remote_name);
@@ -1076,21 +1075,15 @@ impl App {
 			Action::DeleteTag(tag_name) => {
 				self.delete_tag(tag_name)?;
 			}
-			Action::DeleteRemoteTag(tag_name, _remote) => {
-				self.queue.push(InternalEvent::Push(
-					tag_name,
-					PushType::Tag,
-					false,
-					true,
-				));
+			Action::DeleteRemoteTag(name, remote) => {
+				self.delete_remote_ref(remote, name, PushType::Tag);
 			}
 			Action::ForcePush(branch, force) => {
-				self.queue.push(InternalEvent::Push(
-					branch,
-					PushType::Branch,
-					force,
-					false,
-				));
+				try_or_popup!(
+					self,
+					"Push failed:",
+					self.push_popup.push(branch, force)
+				);
 			}
 			Action::PullMerge { rebase, .. } => {
 				self.pull_popup.try_conflict_free_merge(rebase);
@@ -1109,7 +1102,11 @@ impl App {
 				);
 			}
 			Action::PushTags => {
-				self.push_tags_popup.push_tags()?;
+				try_or_popup!(
+					self,
+					"Push tags failed:",
+					self.push_tags_popup.push_tags()
+				);
 			}
 		}
 
@@ -1137,32 +1134,17 @@ impl App {
 		Ok(())
 	}
 
-	fn delete_remote_branch(
+	fn delete_remote_ref(
 		&mut self,
-		branch_ref: &str,
-	) -> Result<()> {
-		self.queue.push(
-			//TODO: check if this is correct based on the fix in `c6abbaf`
-			branch_ref.rsplit('/').next().map_or_else(
-				|| {
-					InternalEvent::ShowErrorMsg(format!(
-						    "Failed to find the branch name in {branch_ref}"
-					    ))
-				},
-				|name| {
-					InternalEvent::Push(
-						name.to_string(),
-						PushType::Branch,
-						false,
-						true,
-					)
-				},
-			),
+		remote: String,
+		name: String,
+		kind: PushType,
+	) {
+		try_or_popup!(
+			self,
+			"Delete failed:",
+			self.push_popup.delete(remote, name, kind)
 		);
-
-		self.select_branch_popup.update_branches()?;
-
-		Ok(())
 	}
 
 	fn delete_remote(&self, remote_name: &str) {

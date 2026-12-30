@@ -157,22 +157,40 @@ pub fn extract_username_password_for_push(
 		.ok()
 		.ok_or(Error::UnknownRemote)?
 		.to_owned();
-	let mut helper = CredentialHelper::new(&url);
+	Ok(credentials_for_url(&repo, &url))
+}
 
-	//TODO: look at Cred::credential_helper,
-	//if the username is in the url we need to set it here,
-	//I dont think `config` will pick it up
+/// Only use credentials for the actual push destination, which can differ
+/// from both the default remote and the fetch URL.
+pub fn push_credentials(
+	repo_path: &RepoPath,
+	name: &str,
+) -> Result<Option<BasicAuthCredential>> {
+	let repo = repo(repo_path)?;
+	let remote = repo.find_remote(name)?;
+	let url = remote
+		.pushurl()?
+		.or_else(|| remote.url().ok())
+		.ok_or(Error::UnknownRemote)?;
+	Ok(url
+		.starts_with("http")
+		.then(|| credentials_for_url(&repo, url)))
+}
 
+fn credentials_for_url(
+	repo: &git2::Repository,
+	url: &str,
+) -> BasicAuthCredential {
+	let mut helper = CredentialHelper::new(url);
 	if let Ok(config) = repo.config() {
 		helper.config(&config);
 	}
-
-	Ok(match helper.execute() {
+	match helper.execute() {
 		Some((username, password)) => {
 			BasicAuthCredential::new(Some(username), Some(password))
 		}
-		None => extract_cred_from_url(&url),
-	})
+		None => extract_cred_from_url(url),
+	}
 }
 
 /// extract credentials from url
