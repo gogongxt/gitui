@@ -319,12 +319,7 @@ impl RemoteListPopup {
 			r,
 		);
 
-		let mut r = r;
-		r.width += 1;
-		r.height += 2;
-		r.y = r.y.saturating_sub(1);
-
-		self.scroll.draw(f, r, &self.theme);
+		self.scroll.draw_content(f, r, &self.theme);
 
 		Ok(())
 	}

@@ -248,16 +248,14 @@ impl DrawableComponent for SyntaxTextComponent {
 		self.set_scroll(state.scroll().y);
 
 		if self.focused() {
-			ui::draw_scrollbar(
-				f,
-				area,
-				&self.theme,
-				usize::from(state.lines().saturating_sub(
-					state.height().saturating_sub(2),
-				)),
-				usize::from(state.scroll().y),
-				ui::Orientation::Vertical,
-			);
+			let inner =
+				area.inner(ratatui::layout::Margin::new(1, 1));
+			ui::Scrollbar {
+				total: state.lines().into(),
+				visible: inner.height.into(),
+				offset: self.paragraph_state.get().scroll().y.into(),
+			}
+			.vertical(f, inner, &self.theme);
 		}
 
 		Ok(())

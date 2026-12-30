@@ -8,8 +8,6 @@ use std::slice::Iter;
 #[cfg(feature = "ghemoji")]
 use super::emoji::emojifi_string;
 
-static SLICE_OFFSET_RELOAD_THRESHOLD: usize = 100;
-
 type BoxStr = Box<str>;
 
 pub struct LogEntry {
@@ -162,17 +160,15 @@ impl ItemBatch {
 		self.graph_ready = true;
 	}
 
-	/// returns `true` if we should fetch updated list of items
-	pub fn needs_data(&self, idx: usize, idx_max: usize) -> bool {
-		let want_min =
-			idx.saturating_sub(SLICE_OFFSET_RELOAD_THRESHOLD);
-		let want_max = idx
-			.saturating_add(SLICE_OFFSET_RELOAD_THRESHOLD)
-			.min(idx_max);
-
-		let needs_data_top = want_min < self.index_offset();
-		let needs_data_bottom = want_max >= self.last_idx();
-		needs_data_bottom || needs_data_top
+	/// A replacement invalidates the batch; appended IDs cannot move earlier rows.
+	pub fn covers(
+		&self,
+		selection: usize,
+		margin: usize,
+		count: usize,
+	) -> bool {
+		self.index_offset() <= selection.saturating_sub(margin)
+			&& self.last_idx() >= (selection + margin + 1).min(count)
 	}
 }
 

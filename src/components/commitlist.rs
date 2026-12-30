@@ -20,9 +20,9 @@ use crate::{
 	strings::{self, symbol},
 	try_or_popup,
 	ui::{
-		calc_scroll_top, draw_scrollbar,
+		calc_scroll_top,
 		style::{LogRefKind, SharedTheme},
-		Orientation,
+		Scrollbar,
 	},
 };
 use anyhow::Result;
@@ -735,12 +735,8 @@ impl CommitList {
 		let (size, width) = self.window_size();
 		let margin = size / WINDOW_MARGINS;
 		let selection = self.selection().min(count - 1);
-		let loaded = self.items.index_offset();
-		// List replacements clear the batch; appended IDs cannot move earlier rows.
 		if width == self.subject_width
-			&& loaded <= selection.saturating_sub(margin)
-			&& loaded + self.items.iter().len()
-				>= (selection + margin + 1).min(count)
+			&& self.items.covers(selection, margin, count)
 		{
 			return;
 		}
@@ -774,13 +770,10 @@ impl CommitList {
 
 impl DrawableComponent for CommitList {
 	fn draw(&self, f: &mut Frame, area: Rect) -> Result<()> {
-		let current_size = (
-			area.width.saturating_sub(2),
-			area.height.saturating_sub(2),
-		);
-		self.current_size.set(Some(current_size));
+		let content = area.inner(ratatui::layout::Margin::new(1, 1));
+		self.current_size.set(Some((content.width, content.height)));
 
-		let height_in_lines = current_size.1 as usize;
+		let height_in_lines = usize::from(content.height);
 		let selection = self.selection;
 		let current_top = self.scroll_top.get();
 		let in_view = current_top <= selection
@@ -808,12 +801,10 @@ impl DrawableComponent for CommitList {
 		);
 
 		f.render_widget(
-			Paragraph::new(
-				self.get_text(
-					height_in_lines,
-					current_size.0 as usize,
-				),
-			)
+			Paragraph::new(self.get_text(
+				height_in_lines,
+				usize::from(content.width),
+			))
 			.block(
 				Block::default()
 					.borders(Borders::ALL)
@@ -827,14 +818,12 @@ impl DrawableComponent for CommitList {
 			area,
 		);
 
-		draw_scrollbar(
-			f,
-			area,
-			&self.theme,
-			self.commits.len(),
-			self.selection,
-			Orientation::Vertical,
-		);
+		Scrollbar {
+			total: self.commits.len(),
+			visible: height_in_lines,
+			offset: self.scroll_top.get(),
+		}
+		.vertical(f, content, &self.theme);
 
 		Ok(())
 	}

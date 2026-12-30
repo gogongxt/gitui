@@ -7,7 +7,7 @@ mod syntax_text;
 
 use filetreelist::MoveSelection;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-pub use scrollbar::{draw_scrollbar, Orientation};
+pub use scrollbar::Scrollbar;
 pub use scrolllist::{draw_list, draw_list_block};
 pub use stateful_paragraph::{
 	ParagraphState, ScrollPos, StatefulParagraph,
@@ -22,8 +22,11 @@ pub const fn calc_scroll_top(
 	height_in_lines: usize,
 	selection: usize,
 ) -> usize {
-	if current_top.saturating_add(height_in_lines) <= selection {
-		selection.saturating_sub(height_in_lines) + 1
+	if height_in_lines == 0 {
+		0
+	} else if current_top.saturating_add(height_in_lines) <= selection
+	{
+		selection.saturating_sub(height_in_lines - 1)
 	} else if current_top > selection {
 		selection
 	} else {

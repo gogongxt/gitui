@@ -1,135 +1,83 @@
 use crate::{
 	components::HorizontalScrollType,
-	ui::{draw_scrollbar, style::SharedTheme, Orientation},
+	ui::{style::SharedTheme, Scrollbar},
 };
 use ratatui::{layout::Rect, Frame};
 use std::cell::Cell;
 
+#[derive(Default)]
 pub struct HorizontalScroll {
-	right: Cell<usize>,
-	max_right: Cell<usize>,
+	state: Cell<Scrollbar>,
 }
 
 impl HorizontalScroll {
-	pub const fn new() -> Self {
-		Self {
-			right: Cell::new(0),
-			max_right: Cell::new(0),
-		}
+	pub fn new() -> Self {
+		Self::default()
 	}
 
 	pub const fn get_right(&self) -> usize {
-		self.right.get()
+		self.state.get().offset
 	}
 
 	pub fn reset(&self) {
-		self.right.set(0);
+		self.state.set(Scrollbar::default());
 	}
 
 	pub fn move_right(
 		&self,
 		move_type: HorizontalScrollType,
 	) -> bool {
-		let old = self.right.get();
-		let max = self.max_right.get();
-
-		let new_scroll_right = match move_type {
+		let mut state = self.state.get();
+		let old = state.offset;
+		let max = state.max_offset();
+		state.offset = match move_type {
 			HorizontalScrollType::Left => old.saturating_sub(1),
-			HorizontalScrollType::Right => old.saturating_add(1),
+			HorizontalScrollType::Right => {
+				old.saturating_add(1).min(max)
+			}
 			HorizontalScrollType::Home => 0,
 			HorizontalScrollType::End => max,
 		};
-
-		let new_scroll_right = new_scroll_right.clamp(0, max);
-
-		if new_scroll_right == old {
-			return false;
-		}
-
-		self.right.set(new_scroll_right);
-
-		true
+		self.state.set(state);
+		state.offset != old
 	}
 
-	pub fn update(
+	pub fn update(&self, total: usize, visible: usize) {
+		let mut state = Scrollbar {
+			total,
+			visible,
+			offset: self.get_right(),
+		};
+		state.offset = state.offset.min(state.max_offset());
+		self.state.set(state);
+	}
+
+	pub fn draw(
 		&self,
-		selection: usize,
-		max_selection: usize,
-		visual_width: usize,
-	) -> usize {
-		let new_right = calc_scroll_right(
-			self.get_right(),
-			visual_width,
-			selection,
-			max_selection,
-		);
-		self.right.set(new_right);
-
-		if visual_width == 0 {
-			self.max_right.set(0);
-		} else {
-			let new_max_right =
-				max_selection.saturating_sub(visual_width);
-			self.max_right.set(new_max_right);
-		}
-
-		new_right
-	}
-
-	pub fn update_no_selection(
-		&self,
-		column_count: usize,
-		visual_width: usize,
-	) -> usize {
-		self.update(self.get_right(), column_count, visual_width)
-	}
-
-	pub fn draw(&self, f: &mut Frame, r: Rect, theme: &SharedTheme) {
-		draw_scrollbar(
-			f,
-			r,
-			theme,
-			self.max_right.get(),
-			self.right.get(),
-			Orientation::Horizontal,
-		);
-	}
-}
-
-const fn calc_scroll_right(
-	current_right: usize,
-	width_in_lines: usize,
-	selection: usize,
-	selection_max: usize,
-) -> usize {
-	if width_in_lines == 0 {
-		return 0;
-	}
-	if selection_max <= width_in_lines {
-		return 0;
-	}
-
-	if current_right + width_in_lines <= selection {
-		selection.saturating_sub(width_in_lines) + 1
-	} else if current_right > selection {
-		selection
-	} else {
-		current_right
+		f: &mut Frame,
+		content: Rect,
+		theme: &SharedTheme,
+	) {
+		self.state.get().horizontal(f, content, theme);
 	}
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use pretty_assertions::assert_eq;
 
 	#[test]
-	fn test_scroll_no_scroll_to_right() {
-		assert_eq!(calc_scroll_right(1, 10, 4, 4), 0);
-	}
-
-	#[test]
-	fn test_scroll_zero_width() {
-		assert_eq!(calc_scroll_right(4, 0, 4, 3), 0);
+	fn resize_clamps_the_horizontal_offset() {
+		let scroll = HorizontalScroll::new();
+		scroll.update(100, 40);
+		assert!(scroll.move_right(HorizontalScrollType::End));
+		assert_eq!(scroll.get_right(), 60);
+		scroll.update(100, 80);
+		assert_eq!(scroll.get_right(), 20);
+		scroll.update(100, 100);
+		assert_eq!(scroll.get_right(), 0);
+		assert!(!scroll.move_right(HorizontalScrollType::Right));
+		scroll.update(100, 0);
+		assert!(!scroll.move_right(HorizontalScrollType::End));
 	}
 }

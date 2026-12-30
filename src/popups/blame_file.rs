@@ -149,35 +149,23 @@ impl DrawableComponent for BlameFilePopup {
 						.border_style(self.theme.block(true)),
 				);
 
+			let content =
+				area.inner(ratatui::layout::Margin::new(1, 1));
+			let visible = usize::from(content.height);
 			let mut table_state = self.table_state.take();
+			*table_state.offset_mut() = table_state
+				.offset()
+				.min(number_of_rows.saturating_sub(visible));
 
 			f.render_widget(Clear, area);
 			f.render_stateful_widget(table, area, &mut table_state);
 
-			ui::draw_scrollbar(
-				f,
-				area,
-				&self.theme,
-				// April 2021: `draw_scrollbar` assumes that the last parameter
-				// is `scroll_top`.  Therefore, it subtracts the area’s height
-				// before calculating the position of the scrollbar. To account
-				// for that, we add the current height.
-				number_of_rows + (area.height as usize),
-				// April 2021: we don’t have access to `table_state.offset`
-				// (it’s private), so we use `table_state.selected()` as a
-				// replacement.
-				//
-				// Other widgets, for example `BranchListComponent`, manage
-				// scroll state themselves and use `self.scroll_top` in this
-				// situation.
-				//
-				// There are plans to change `render_stateful_widgets`, so this
-				// might be acceptable as an interim solution.
-				//
-				// https://github.com/fdehau/tui-rs/issues/448
-				table_state.selected().unwrap_or(0),
-				ui::Orientation::Vertical,
-			);
+			ui::Scrollbar {
+				total: number_of_rows,
+				visible,
+				offset: table_state.offset(),
+			}
+			.vertical(f, content, &self.theme);
 
 			self.table_state.set(table_state);
 			self.current_height.set(area.height.into());

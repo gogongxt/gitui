@@ -284,11 +284,7 @@ impl RefPicker {
 			}
 			buffer.set_line(content.x, y, &row, content.width);
 		}
-		self.scroll.draw(
-			f,
-			area.outer(Margin::new(1, 1)),
-			&self.theme,
-		);
+		self.scroll.draw_content(f, area, &self.theme);
 	}
 
 	fn ref_line(
@@ -452,11 +448,7 @@ impl RefPicker {
 				content.width,
 			);
 		}
-		self.preview_scroll.draw(
-			f,
-			rows.outer(Margin::new(1, 1)),
-			theme,
-		);
+		self.preview_scroll.draw_content(f, rows, theme);
 	}
 
 	fn commit_line<'a>(

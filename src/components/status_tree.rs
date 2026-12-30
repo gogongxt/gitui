@@ -12,7 +12,7 @@ use crate::{
 	popups::{BlameFileOpen, CopyPathPopup, FileRevOpen},
 	queue::{InternalEvent, NeedsUpdate, Queue, StackablePopupOpen},
 	strings::{self, order},
-	ui::{self, draw_scrollbar, style::SharedTheme, Orientation},
+	ui::{self, style::SharedTheme},
 };
 use anyhow::Result;
 use asyncgit::{
@@ -313,7 +313,8 @@ impl DrawableComponent for StatusTreeComponent {
 				&self.theme,
 			);
 		} else {
-			let tree_height = usize::from(r.height.saturating_sub(2));
+			let content = r.inner(ratatui::layout::Margin::new(1, 1));
+			let tree_height = usize::from(content.height);
 			self.tree.window_height.set(Some(tree_height));
 			let rows = self.tree.visible_rows();
 			let visible_count = rows.len();
@@ -345,16 +346,13 @@ impl DrawableComponent for StatusTreeComponent {
 				&self.theme,
 			);
 
-			if self.focused && visible_count > tree_height {
-				let max_top = visible_count - tree_height;
-				draw_scrollbar(
-					f,
-					r,
-					&self.theme,
-					max_top,
-					self.scroll_top.get(),
-					Orientation::Vertical,
-				);
+			if self.focused {
+				ui::Scrollbar {
+					total: visible_count,
+					visible: tree_height,
+					offset: top,
+				}
+				.vertical(f, content, &self.theme);
 			}
 		}
 		Ok(())

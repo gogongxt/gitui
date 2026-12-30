@@ -272,20 +272,18 @@ impl Reflog {
 	}
 
 	fn draw_table(&self, f: &mut Frame, area: Rect) {
-		let current_size = (
-			area.width.saturating_sub(2),
-			area.height.saturating_sub(2),
-		);
-		self.current_size.set(Some(current_size));
+		let content = area.inner(ratatui::layout::Margin::new(1, 1));
+		self.current_size.set(Some((content.width, content.height)));
 
 		let entries = &self.entries;
-		let height_in_lines = current_size.1 as usize;
-
-		self.scroll_top.set(crate::ui::calc_scroll_top(
+		let height_in_lines = usize::from(content.height);
+		let scroll_top = crate::ui::calc_scroll_top(
 			self.scroll_top.get(),
 			height_in_lines,
 			self.selected,
-		));
+		)
+		.min(entries.len().saturating_sub(height_in_lines));
+		self.scroll_top.set(scroll_top);
 
 		let title = format!(
 			"{} {}/{}",
@@ -310,7 +308,6 @@ impl Reflog {
 			f.render_widget(paragraph, area);
 		} else {
 			let selected_idx = self.selected;
-			let scroll_top = self.scroll_top.get();
 			let rows: Vec<Row> = entries
 				.iter()
 				.skip(scroll_top)
@@ -337,14 +334,12 @@ impl Reflog {
 
 			f.render_widget(table, area);
 
-			crate::ui::draw_scrollbar(
-				f,
-				area,
-				&self.theme,
-				entries.len(),
-				self.selected,
-				crate::ui::Orientation::Vertical,
-			);
+			crate::ui::Scrollbar {
+				total: entries.len(),
+				visible: height_in_lines,
+				offset: scroll_top,
+			}
+			.vertical(f, content, &self.theme);
 		}
 	}
 }

@@ -153,28 +153,20 @@ impl FuzzyFindPopup {
 	}
 
 	#[inline]
-	fn draw_matches_list(&self, f: &mut Frame, mut area: Rect) {
-		{
-			// Block has two lines up and down which need to be considered
-			const HEIGHT_BLOCK_MARGIN: usize = 2;
+	fn draw_matches_list(&self, f: &mut Frame, area: Rect) {
+		let title = format!("Hits: {}", self.filtered.len());
+		let block = Block::default()
+			.title(Span::styled(title, self.theme.title(true)))
+			.borders(Borders::TOP);
+		let content = block.inner(area);
+		let height = usize::from(content.height);
+		let width = usize::from(content.width);
+		let scroll_skip =
+			self.selection.saturating_sub(height.saturating_sub(1));
 
-			let title = format!("Hits: {}", self.filtered.len());
-
-			let height = usize::from(area.height);
-			let width = usize::from(area.width);
-
-			let list_height =
-				height.saturating_sub(HEIGHT_BLOCK_MARGIN);
-
-			let scroll_skip =
-				self.selection.saturating_sub(list_height);
-
-			let items = self
-				.filtered
-				.iter()
-				.skip(scroll_skip)
-				.take(height)
-				.map(|(idx, indices)| {
+		let items =
+			self.filtered.iter().skip(scroll_skip).take(height).map(
+				|(idx, indices)| {
 					let selected = self
 						.selected_index
 						.is_some_and(|index| index == *idx);
@@ -200,36 +192,16 @@ impl FuzzyFindPopup {
 							})
 							.collect::<Vec<_>>(),
 					)
-				});
-
-			ui::draw_list_block(
-				f,
-				area,
-				Block::default()
-					.title(Span::styled(
-						title,
-						self.theme.title(true),
-					))
-					.borders(Borders::TOP),
-				items,
+				},
 			);
 
-			// Draw scrollbar when needed
-			if self.filtered.len() > list_height {
-				// Reset list area margin
-				area.width += 1;
-				area.height += 1;
-
-				ui::draw_scrollbar(
-					f,
-					area,
-					&self.theme,
-					self.filtered.len().saturating_sub(1),
-					self.selection,
-					ui::Orientation::Vertical,
-				);
-			}
+		ui::draw_list_block(f, area, block, items);
+		ui::Scrollbar {
+			total: self.filtered.len(),
+			visible: height,
+			offset: scroll_skip,
 		}
+		.vertical(f, content, &self.theme);
 	}
 }
 

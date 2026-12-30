@@ -57,6 +57,7 @@ impl DrawableComponent for HelpPopup {
 				.split(area);
 
 			let (lines, selected_line) = self.get_text();
+			let total = lines.len();
 			let height = usize::from(chunks[0].height);
 			self.height.set(height);
 			// Reserve one row for the command description.
@@ -84,14 +85,12 @@ impl DrawableComponent for HelpPopup {
 				chunks[0],
 			);
 
-			ui::draw_scrollbar(
-				f,
-				area,
-				&self.theme,
-				self.cmds.len(),
-				self.selection,
-				ui::Orientation::Vertical,
-			);
+			ui::Scrollbar {
+				total,
+				visible: height,
+				offset: top,
+			}
+			.vertical(f, chunks[0], &self.theme);
 
 			f.render_widget(
 				Paragraph::new(Line::from(vec![Span::styled(

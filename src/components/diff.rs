@@ -415,31 +415,6 @@ impl DiffComponent {
 			}
 		}
 	}
-	fn max_scroll_right(&self) -> usize {
-		let line_num_width: u16 =
-			self.line_num_width.try_into().unwrap_or(u16::MAX);
-		let available_width: usize =
-			if self.diff_mode == DiffMode::SideBySide {
-				// In side-by-side mode, each panel's content width:
-				// chunks[0].width ≈ r.width / 2
-				// content width = chunks[0].width - (border + marker + line_num_width + space)
-				// current_width = r.width - 2
-				// overhead = 2 (borders) + 1 (marker) + line_num_width + 1 (space)
-				(self.current_size.get().0 / 2)
-					.saturating_sub(2 + 1 + line_num_width + 1)
-					.into()
-			} else {
-				// In unified mode, we have two line number columns
-				// overhead = 1 (marker) + line_num_width * 2 + 1 (space between line numbers) + 1 (space after line numbers)
-				let line_num_overhead = line_num_width * 2 + 3;
-				self.current_size
-					.get()
-					.0
-					.saturating_sub(line_num_overhead)
-					.into()
-			};
-		self.longest_line.get().saturating_sub(available_width)
-	}
 
 	fn modify_selection(&mut self, direction: Direction) {
 		if self.diff.is_some() || self.is_delta_preview() {
@@ -998,11 +973,7 @@ impl DiffComponent {
 		};
 		if start < end {
 			self.update_selection(start);
-			self.vertical_scroll.move_area_to_visible(
-				usize::from(self.current_size.get().1),
-				start,
-				end,
-			);
+			self.vertical_scroll.move_area_to_visible(start, end);
 		}
 	}
 	/// Returns `true` if current mode is any delta preview
@@ -1281,12 +1252,12 @@ impl DiffComponent {
 					.collect();
 				ui::render_lines(f.buffer_mut(), inner, &lines);
 			}
+			if self.focused() {
+				self.horizontal_scroll.draw(f, inner, &self.theme);
+			}
 		}
 		if self.focused() {
 			self.vertical_scroll.draw(f, r, &self.theme);
-			if self.max_scroll_right() > 0 {
-				self.horizontal_scroll.draw(f, r, &self.theme);
-			}
 		}
 	}
 
@@ -1315,25 +1286,18 @@ impl DrawableComponent for DiffComponent {
 			usize::from(current_height),
 		);
 
-		// Calculate content width for horizontal scroll (non-delta modes only)
 		if !self.is_delta_preview() {
-			let line_num_width: u16 =
-				self.line_num_width.try_into().unwrap_or(u16::MAX);
-			let panel_content_width: usize = if self.diff_mode
-				== DiffMode::SideBySide
-			{
-				(current_width / 2)
-					.saturating_sub(2 + 1 + line_num_width + 1)
-					.into()
+			// The two split panels share an offset, bounded by the
+			// narrower panel after its borders and line-number gutter.
+			let width = if self.diff_mode == DiffMode::SideBySide {
+				usize::from(r.width / 2)
+					.saturating_sub(self.line_num_width + 4)
 			} else {
-				// In unified mode with line numbers
-				let line_num_overhead = line_num_width * 2 + 3;
-				current_width.saturating_sub(line_num_overhead).into()
+				usize::from(current_width)
+					.saturating_sub(self.line_num_width * 2 + 3)
 			};
-			self.horizontal_scroll.update_no_selection(
-				self.longest_line.get(),
-				panel_content_width,
-			);
+			self.horizontal_scroll
+				.update(self.longest_line.get(), width);
 		}
 
 		let hunk_info =
@@ -1405,8 +1369,12 @@ impl DrawableComponent for DiffComponent {
 			if self.focused() {
 				self.vertical_scroll.draw(f, r, &self.theme);
 
-				if self.max_scroll_right() > 0 {
-					self.horizontal_scroll.draw(f, r, &self.theme);
+				if !self.is_delta_preview() && !self.pending {
+					self.horizontal_scroll.draw(
+						f,
+						inner,
+						&self.theme,
+					);
 				}
 			}
 		}

@@ -9,7 +9,7 @@ use crate::{
 	options::SharedOptions,
 	queue::{InternalEvent, NeedsUpdate, Queue, StackablePopupOpen},
 	strings,
-	ui::{draw_scrollbar, style::SharedTheme, Orientation},
+	ui::{style::SharedTheme, Scrollbar},
 };
 use anyhow::Result;
 use asyncgit::{
@@ -29,7 +29,8 @@ use ratatui::{
 
 use super::{BlameFileOpen, InspectCommitOpen};
 
-const SLICE_SIZE: usize = 1200;
+const SCROLL_MARGIN: usize = 100;
+const ROW_HEIGHT: u16 = 2;
 
 #[derive(Clone, Debug)]
 pub struct FileRevOpen {
@@ -59,11 +60,10 @@ pub struct FileRevlogPopup {
 	open_request: Option<FileRevOpen>,
 	table_state: std::cell::Cell<TableState>,
 	items: ItemBatch,
-	count_total: usize,
 	key_config: SharedKeyConfig,
 	options: SharedOptions,
 	current_width: std::cell::Cell<usize>,
-	current_height: std::cell::Cell<usize>,
+	visible_rows: std::cell::Cell<usize>,
 }
 
 impl FileRevlogPopup {
@@ -84,10 +84,9 @@ impl FileRevlogPopup {
 			open_request: None,
 			table_state: std::cell::Cell::new(TableState::default()),
 			items: ItemBatch::default(),
-			count_total: 0,
 			key_config: env.key_config.clone(),
 			current_width: std::cell::Cell::new(0),
-			current_height: std::cell::Cell::new(0),
+			visible_rows: std::cell::Cell::new(0),
 			options: env.options.clone(),
 		}
 	}
@@ -128,8 +127,13 @@ impl FileRevlogPopup {
 
 	///
 	pub fn update(&mut self) -> Result<()> {
-		if let Some(ref mut git_log) = self.git_log {
-			git_log.fetch()?;
+		if let Some(git_log) = &self.git_log {
+			if matches!(
+				git_log.fetch()?,
+				asyncgit::FetchStatus::Started
+			) {
+				self.items.clear();
+			}
 
 			self.fetch_commits_if_needed()?;
 			self.update_diff()?;
@@ -196,63 +200,19 @@ impl FileRevlogPopup {
 		Ok(())
 	}
 
-	fn fetch_commits(
-		&mut self,
-		new_offset: usize,
-		new_max_offset: usize,
-	) -> Result<()> {
-		if let Some(git_log) = &mut self.git_log {
-			let amount = new_max_offset
-				.saturating_sub(new_offset)
-				.max(SLICE_SIZE);
-
-			let commits = get_commits_info(
-				&self.repo_path.borrow(),
-				&git_log.get_slice(new_offset, amount)?,
-				self.current_width.get(),
-			);
-
-			if let Ok(commits) = commits {
-				self.items.set_items(new_offset, commits);
-			}
-
-			self.count_total = git_log.count()?;
-		}
-
-		Ok(())
-	}
-
 	fn selected_commit(&self) -> Option<CommitId> {
-		let table_state = self.table_state.take();
-
-		let commit_id = table_state.selected().and_then(|selected| {
-			self.items
-				.iter()
-				.nth(
-					selected
-						.saturating_sub(self.items.index_offset()),
-				)
-				.as_ref()
-				.map(|entry| entry.id)
-		});
-
-		self.table_state.set(table_state);
-
-		commit_id
+		let index = self
+			.get_selection()?
+			.checked_sub(self.items.index_offset())?;
+		self.items.iter().nth(index).map(|entry| entry.id)
 	}
 
 	fn can_focus_diff(&self) -> bool {
 		self.selected_commit().is_some()
 	}
 
-	fn get_title(&self) -> String {
-		let selected = {
-			let table = self.table_state.take();
-			let res = table.selected().unwrap_or_default();
-			self.table_state.set(table);
-			res
-		};
-		let revisions = self.get_revisions_count();
+	fn get_title(&self, revisions: usize) -> String {
+		let selected = self.get_selection().unwrap_or_default();
 
 		self.open_request.as_ref().map_or_else(
 			|| "<no history available>".into(),
@@ -274,7 +234,7 @@ impl FileRevlogPopup {
 		)
 	}
 
-	fn get_rows(&self) -> Vec<Row<'_>> {
+	fn get_rows(&self, row_height: u16) -> Vec<Row<'_>> {
 		let now = crate::components::local_now();
 		self.items
 			.iter()
@@ -301,20 +261,11 @@ impl FileRevlogPopup {
 
 				let cells = vec![Cell::from(""), Cell::from(text)];
 
-				Row::new(cells).height(2)
+				Row::new(cells).height(row_height)
 			})
 			.collect()
 	}
 
-	fn get_max_selection(&self) -> usize {
-		self.git_log.as_ref().map_or(0, |log| {
-			log.count().unwrap_or(0).saturating_sub(1)
-		})
-	}
-
-	/// Total number of revisions in the file history, used for the
-	/// title count. Unlike [`get_max_selection`](Self::get_max_selection)
-	/// this is the actual count, not the 0-based index of the last item.
 	fn get_revisions_count(&self) -> usize {
 		self.git_log
 			.as_ref()
@@ -328,8 +279,9 @@ impl FileRevlogPopup {
 	) -> Result<()> {
 		let old_selection =
 			self.table_state.get_mut().selected().unwrap_or(0);
-		let max_selection = self.get_max_selection();
-		let height_in_items = self.current_height.get() / 2;
+		let max_selection =
+			self.get_revisions_count().saturating_sub(1);
+		let page = self.visible_rows.get().saturating_sub(1);
 
 		let new_selection = match scroll_type {
 			ScrollType::Up => old_selection.saturating_sub(1),
@@ -338,11 +290,10 @@ impl FileRevlogPopup {
 			}
 			ScrollType::Home => 0,
 			ScrollType::End => max_selection,
-			ScrollType::PageUp => old_selection
-				.saturating_sub(height_in_items.saturating_sub(2)),
-			ScrollType::PageDown => old_selection
-				.saturating_add(height_in_items.saturating_sub(2))
-				.min(max_selection),
+			ScrollType::PageUp => old_selection.saturating_sub(page),
+			ScrollType::PageDown => {
+				old_selection.saturating_add(page).min(max_selection)
+			}
 		};
 
 		let needs_update = new_selection != old_selection;
@@ -358,32 +309,48 @@ impl FileRevlogPopup {
 	}
 
 	fn set_selection(&mut self, selection: usize) {
-		let height_in_items =
-			(self.current_height.get().saturating_sub(2)) / 2;
-
-		let offset = *self.table_state.get_mut().offset_mut();
-		let min_offset = selection
-			.saturating_sub(height_in_items.saturating_sub(1));
-
-		let new_offset = offset.clamp(min_offset, selection);
-
-		*self.table_state.get_mut().offset_mut() = new_offset;
-		self.table_state.get_mut().select(Some(selection));
+		let table = self.table_state.get_mut();
+		*table.offset_mut() = crate::ui::calc_scroll_top(
+			table.offset(),
+			self.visible_rows.get().max(1),
+			selection,
+		);
+		table.select(Some(selection));
 	}
 
 	fn fetch_commits_if_needed(&mut self) -> Result<()> {
+		let Some(log) = &self.git_log else {
+			return Ok(());
+		};
+		let count = log.count()?;
+		if count == 0 {
+			self.items.clear();
+			return Ok(());
+		}
 		let selection =
-			self.table_state.get_mut().selected().unwrap_or(0);
-		let offset = *self.table_state.get_mut().offset_mut();
-		let height_in_items =
-			(self.current_height.get().saturating_sub(2)) / 2;
-		let new_max_offset =
-			selection.saturating_add(height_in_items);
-
-		if self.items.needs_data(offset, new_max_offset) {
-			self.fetch_commits(offset, new_max_offset)?;
+			self.get_selection().unwrap_or(0).min(count - 1);
+		let margin = self.visible_rows.get().max(SCROLL_MARGIN);
+		if self.items.covers(selection, margin, count) {
+			return Ok(());
 		}
 
+		// A larger viewport needs rows above the old top even at the end of the file history.
+		let size = 4 * margin;
+		let start = selection
+			.saturating_sub(size / 2)
+			.min(count.saturating_sub(size));
+		let ids = log.get_slice(start, size)?;
+		let width = self.current_width.get().max(256);
+		if let Err(err) =
+			self.items.load_window(start, ids, |missing| {
+				get_commits_info(
+					&self.repo_path.borrow(),
+					missing,
+					width,
+				)
+			}) {
+			log::debug!("Cannot load file history window: {err}");
+		}
 		Ok(())
 	}
 
@@ -403,8 +370,12 @@ impl FileRevlogPopup {
 			Constraint::Percentage(100),
 		];
 
-		let title = self.get_title();
-		let rows = self.get_rows();
+		let content = area.inner(ratatui::layout::Margin::new(1, 1));
+		let row_height = content.height.clamp(1, ROW_HEIGHT);
+		let visible = usize::from(content.height / row_height);
+		let revisions = self.get_revisions_count();
+		let title = self.get_title(revisions);
+		let rows = self.get_rows(row_height);
 
 		let table = Table::new(rows, constraints)
 			.column_spacing(1)
@@ -419,45 +390,30 @@ impl FileRevlogPopup {
 					.border_style(self.theme.block(true)),
 			);
 
-		let table_state = self.table_state.take();
-		// We have to adjust the table state for drawing to account for the fact
-		// that `self.items` not necessarily starts at index 0.
-		//
-		// When a user scrolls down, items outside of the current view are removed
-		// when new data is fetched. Let’s have a look at an example: if the item at
-		// index 50 is the first item in the current view and `self.items` has been
-		// freshly fetched, the current offset is 50 and `self.items[0]` is the item
-		// at index 50. Subtracting the current offset from the selected index
-		// yields the correct index in `self.items`, in this case 0.
-		let mut adjusted_table_state = TableState::default()
-			.with_selected(table_state.selected().map(|selected| {
-				selected.saturating_sub(self.items.index_offset())
-			}))
-			.with_offset(
-				table_state
-					.offset()
-					.saturating_sub(self.items.index_offset()),
-			);
+		// Table indices are relative to the decoded batch, not the whole history.
+		let mut state = self.table_state.take();
+		let base = self.items.index_offset();
+		let top =
+			state.offset().min(revisions.saturating_sub(visible));
+		let mut local = TableState::default()
+			.with_selected(
+				state.selected().map(|i| i.saturating_sub(base)),
+			)
+			.with_offset(top.saturating_sub(base));
 
 		f.render_widget(Clear, area);
-		f.render_stateful_widget(
-			table,
-			area,
-			&mut adjusted_table_state,
-		);
-
-		draw_scrollbar(
-			f,
-			area,
-			&self.theme,
-			self.count_total,
-			table_state.selected().unwrap_or(0),
-			Orientation::Vertical,
-		);
-
-		self.table_state.set(table_state);
+		f.render_stateful_widget(table, area, &mut local);
+		let offset = base + local.offset();
+		*state.offset_mut() = offset;
+		self.table_state.set(state);
 		self.current_width.set(area.width.into());
-		self.current_height.set(area.height.into());
+		self.visible_rows.set(visible);
+		Scrollbar {
+			total: revisions,
+			visible,
+			offset,
+		}
+		.vertical(f, content, &self.theme);
 	}
 
 	fn hide_stacked(&mut self, stack: bool) {
@@ -502,7 +458,9 @@ impl DrawableComponent for FileRevlogPopup {
 
 			f.render_widget(Clear, area);
 
-			self.draw_revlog(f, chunks[0]);
+			if !chunks[0].is_empty() {
+				self.draw_revlog(f, chunks[0]);
+			}
 			self.diff.draw(f, chunks[1])?;
 		}
 
@@ -523,12 +481,11 @@ impl Component for FileRevlogPopup {
 		if self.diff.focused() {
 			return self.diff.navigate(action);
 		}
-		let height = self.current_height.get().saturating_sub(2) / 2;
 		let count = self.get_revisions_count();
 		if crate::components::navigate_table(
 			action,
 			self.table_state.get_mut(),
-			height,
+			self.visible_rows.get(),
 			count,
 		) {
 			self.queue.push(InternalEvent::Update(NeedsUpdate::DIFF));
@@ -698,6 +655,74 @@ impl Component for FileRevlogPopup {
 	fn show(&mut self) -> Result<()> {
 		self.visible = true;
 
+		Ok(())
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use ratatui::{backend::TestBackend, Terminal};
+	use std::time::{Duration, Instant};
+
+	#[test]
+	fn file_history_scrolls_by_revision_and_refills_on_resize(
+	) -> Result<()> {
+		let (dir, repo) = git2_testing::repo_init();
+		let sig = repo.signature()?;
+		for i in 1..=6 {
+			let msg = format!("revision-{i}");
+			let mut tree = repo.treebuilder(None)?;
+			tree.insert(
+				"file",
+				repo.blob(msg.as_bytes())?,
+				0o100644,
+			)?;
+			repo.commit(
+				Some("HEAD"),
+				&sig,
+				&sig,
+				&msg,
+				&repo.find_tree(tree.write()?)?,
+				&[&repo.head()?.peel_to_commit()?],
+			)?;
+		}
+		let mut env = Environment::test_env();
+		env.repo.replace(dir.path().to_owned().into());
+		let (tx, rx) = crossbeam_channel::unbounded();
+		env.sender_git = tx;
+		let mut popup = FileRevlogPopup::new(&env);
+		popup.open(FileRevOpen::new("file".into()))?;
+		let deadline = Instant::now() + Duration::from_secs(5);
+		while popup.items.iter().len() < 6 || popup.any_work_pending()
+		{
+			popup.update_git(rx.recv_deadline(deadline)?)?;
+		}
+
+		let draw = |popup: &FileRevlogPopup,
+		            height,
+		            track: &str|
+		 -> Result<String> {
+			let mut term =
+				Terminal::new(TestBackend::new(72, height))?;
+			term.draw(|f| popup.draw_revlog(f, f.area()))?;
+			let buf = term.backend().buffer();
+			let right: String = (1..height - 1)
+				.map(|y| buf[(71, y)].symbol())
+				.collect();
+			assert_eq!(right, track);
+			Ok(term.backend().to_string())
+		};
+		assert!(draw(&popup, 8, "███║║║")?.contains("revision-6"));
+		popup.move_selection(ScrollType::Down)?;
+		draw(&popup, 8, "███║║║")?;
+		popup.move_selection(ScrollType::End)?;
+		assert!(draw(&popup, 8, "║║║███")?.contains("revision-1"));
+		let all = draw(&popup, 14, "││││││││││││")?;
+		assert!(
+			all.contains("revision-6") && all.contains("revision-1")
+		);
+		assert_eq!(popup.get_selection(), Some(5));
 		Ok(())
 	}
 }

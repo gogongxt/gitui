@@ -437,6 +437,13 @@ mod tests {
 				press(KeyCode::Char('d'), KeyModifiers::CONTROL)?;
 			assert!(first.contains("revision-16"));
 			assert!(!second.contains("revision-16"));
+			let track = |page: &str| {
+				page.chars()
+					.filter(|c| matches!(c, '█' | '║'))
+					.collect::<String>()
+			};
+			assert_eq!(track(&first), "█║║║");
+			assert_eq!(track(&second), "║█║║");
 			assert_eq!(
 				press(KeyCode::PageUp, KeyModifiers::SHIFT)?,
 				first

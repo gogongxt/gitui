@@ -499,22 +499,20 @@ impl SubmodulesListPopup {
 			height_in_lines,
 		);
 
+		let block = Block::default().borders(Borders::RIGHT);
+		let content = block.inner(r);
 		f.render_widget(
 			Paragraph::new(self.get_text(
 				&self.theme,
 				r.width.saturating_add(1),
 				height_in_lines,
 			))
-			.block(Block::default().borders(Borders::RIGHT))
+			.block(block)
 			.alignment(Alignment::Left),
 			r,
 		);
 
-		let mut r = r;
-		r.height += 2;
-		r.y = r.y.saturating_sub(1);
-
-		self.scroll.draw(f, r, &self.theme);
+		self.scroll.draw_content(f, content, &self.theme);
 
 		Ok(())
 	}
